@@ -17,7 +17,7 @@
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Engine, resolveEngineConfig, type EngineMessage } from "@ctxroom/core";
+import { Engine, resolveEngineConfig, type EngineMessage } from "@token-disrespector/core";
 import { writeReport, type EvalReport } from "./report.ts";
 
 export const E7_TARGET_STABLE = 1.0;
@@ -96,7 +96,7 @@ export interface E7Result {
 }
 
 export async function runE7(ccrDir?: string): Promise<E7Result> {
-  const dir = ccrDir ?? join(mkdtempSync(join(tmpdir(), "ctxroom-e7-")), "ccr");
+  const dir = ccrDir ?? join(mkdtempSync(join(tmpdir(), "tds-e7-")), "ccr");
   // Recorded expectations live in the sentinel table (outChars ≥ 0).
   const recorded = SENTINELS.every((s) => s.outChars >= 0);
 

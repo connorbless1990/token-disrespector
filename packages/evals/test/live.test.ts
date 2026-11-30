@@ -1,7 +1,7 @@
 /**
  * B7 — live-gated tests: the §6-E4 harness as a node:test test.
  *
- * Skipped unless CTXROOM_LIVE_EVAL=1 (never runs in CI / `npm test`);
+ * Skipped unless TDS_LIVE_EVAL=1 (never runs in CI / `npm test`);
  * with the gate on it drives the FULL production stack: real copilot CLI,
  * real local model, real proxy, real CCR.
  */
@@ -14,9 +14,9 @@ test(
   {
     timeout: 1_200_000,
     skip:
-      process.env.CTXROOM_LIVE_EVAL === "1"
+      process.env.TDS_LIVE_EVAL === "1"
         ? false
-        : "live-gated: set CTXROOM_LIVE_EVAL=1 (and a reachable local model) to run",
+        : "live-gated: set TDS_LIVE_EVAL=1 (and a reachable local model) to run",
   },
   async () => {
     const r = await runE4();

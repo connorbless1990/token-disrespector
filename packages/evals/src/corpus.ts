@@ -163,7 +163,7 @@ function proseCjk(rng: Rng): Shape {
 }
 
 function configYaml(rng: Rng): Shape {
-  const lines: string[] = ["# ctxroom runtime configuration", "proxy:"];
+  const lines: string[] = ["# tds runtime configuration", "proxy:"];
   for (let i = 0; i < 220; i++) {
     lines.push(`  route${i}:`);
     lines.push(`    pattern: /v1/${pick(rng, ["chat", "embeddings", "responses"])}`);
@@ -193,7 +193,7 @@ function systemPrompt(_rng: Rng): Shape {
     "You are an expert coding agent. You help the user build, debug, and " +
     "refactor software. Always verify your assumptions. When you read files, " +
     "use the provided tools. If output is truncated, retrieve the original with " +
-    "ctxroom_retrieve when you need the missing part. Never fabricate file " +
+    "tds_retrieve when you need the missing part. Never fabricate file " +
     "contents. " +
     "You operate through a local compression proxy: long tool outputs may be " +
     "compressed before reaching you, and a marker tells you how to retrieve " +

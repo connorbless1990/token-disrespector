@@ -14,7 +14,7 @@
  *    byte-for-byte untouched — we only ever replace the `content` field of
  *    a message item the engine actually changed.
  */
-import type { EngineMessage } from "@ctxroom/core";
+import type { EngineMessage } from "@token-disrespector/core";
 
 export type CompressibleRoute = "chat" | "responses";
 

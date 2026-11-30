@@ -6,3 +6,4 @@ dist/
 coverage/
 evals/reports/
 packages/evals/reports/
+*.tsbuildinfo

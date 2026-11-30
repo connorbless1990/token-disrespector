@@ -1,30 +1,34 @@
 #!/usr/bin/env node
 /**
- * @ctxroom/mcp — minimal MCP (Model Context Protocol) server over stdio.
+ * @token-disrespector/mcp — minimal MCP (Model Context Protocol) server over stdio.
  *
  * Hand-rolled JSON-RPC 2.0, newline-delimited (the MCP stdio transport).
  * Zero runtime dependencies. Exposes:
  *
- *   ctxroom_retrieve {hash, maxChars?, offset?}
+ *   tds_retrieve {hash, maxChars?, offset?}
  *     Exact original text for a compressed block (I9: byte-exact), with
  *     windowed continuation for large originals.
- *   ctxroom_stats {}
+ *   tds_stats {}
  *     CCR cache size + per-day token totals from the local stats JSONL.
  *
- * Home resolution: $CTXROOM_HOME, else ~/.ctxroom (same as the engine).
+ * Home resolution: $TDS_HOME, else ~/.ctxroom (same as the engine).
  * Exits cleanly on stdin EOF.
  */
 import { readFile, readdir } from "node:fs/promises";
 import process from "node:process";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { CcrStore, defaultHome } from "@ctxroom/core";
+import { CcrStore, defaultHome } from "@token-disrespector/core";
+import { applyLegacyEnv } from "@token-disrespector/core";
+
+// Honor pre-rename CTXROOM_* environment variables for this process.
+applyLegacyEnv();
 
 export const PROTOCOL_VERSION = "2024-11-05";
 // Kept in lockstep with packages/mcp/package.json by a test in
 // test/mcp.test.ts, so a release bump cannot leave the MCP handshake
 // reporting a stale version to clients and directories.
-export const SERVER_INFO = { name: "ctxroom", version: "1.0.0" };
+export const SERVER_INFO = { name: "tds", version: "1.0.0" };
 
 export interface ToolSpec {
   name: string;
@@ -34,9 +38,9 @@ export interface ToolSpec {
 
 export const TOOLS: ToolSpec[] = [
   {
-    name: "ctxroom_retrieve",
+    name: "tds_retrieve",
     description:
-      "Retrieve the exact original text of a block that ctxroom compressed. Pass the 12-hex hash from a [ctxroom:compressed …] marker in the conversation. Returns byte-exact content (windowed for large blocks).",
+      "Retrieve the exact original text of a block that tds compressed. Pass the 12-hex hash from a [tds:compressed …] marker in the conversation. Returns byte-exact content (windowed for large blocks).",
     inputSchema: {
       type: "object",
       properties: {
@@ -49,9 +53,9 @@ export const TOOLS: ToolSpec[] = [
     },
   },
   {
-    name: "ctxroom_stats",
+    name: "tds_stats",
     description:
-      "ctxroom savings statistics: CCR cache size (entries/bytes) and per-day token totals (before/after/saved) from the local stats log.",
+      "tds savings statistics: CCR cache size (entries/bytes) and per-day token totals (before/after/saved) from the local stats log.",
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
   },
 ];
@@ -86,9 +90,9 @@ export async function dispatch(msg: Record<string, unknown>): Promise<unknown> {
     case "tools/call": {
       const params = (msg.params ?? {}) as { name?: unknown; arguments?: Record<string, unknown> };
       switch (params.name) {
-        case "ctxroom_retrieve":
+        case "tds_retrieve":
           return handleRetrieve((params.arguments ?? {}) as Record<string, unknown>);
-        case "ctxroom_stats":
+        case "tds_stats":
           return handleStats();
         default:
           throw new JsonRpcError(-32602, `unknown tool: ${String(params.name)}`);
@@ -123,7 +127,7 @@ async function retrieve(ref: string, options: { maxChars?: number; offset?: numb
 async function handleRetrieve(args: Record<string, unknown>): Promise<Record<string, unknown>> {
   const hash = typeof args.hash === "string" ? args.hash : "";
   if (!hash) {
-    return { content: [{ type: "text", text: "ctxroom_retrieve: missing required argument `hash`." }], isError: true };
+    return { content: [{ type: "text", text: "tds_retrieve: missing required argument `hash`." }], isError: true };
   }
   const maxChars = Number.isFinite(args.maxChars as number) ? (args.maxChars as number) : DEFAULT_MAX_CHARS;
   const offset = Number.isFinite(args.offset as number) ? (args.offset as number) : 0;
@@ -133,7 +137,7 @@ async function handleRetrieve(args: Record<string, unknown>): Promise<Record<str
       content: [
         {
           type: "text",
-          text: `ctxroom: no original found for "${hash}" (TTL expired, evicted, or a different CTXROOM_HOME?).`,
+          text: `tds: no original found for "${hash}" (TTL expired, evicted, or a different TDS_HOME?).`,
         },
       ],
       isError: true,
@@ -144,7 +148,7 @@ async function handleRetrieve(args: Record<string, unknown>): Promise<Record<str
     const nextOffset = result.offset + result.text.length;
     content.push({
       type: "text",
-      text: `[ctxroom: showing chars ${result.offset}..${nextOffset} of ${result.totalChars}; call ctxroom_retrieve with offset ${nextOffset} for the remainder.]`,
+      text: `[tds: showing chars ${result.offset}..${nextOffset} of ${result.totalChars}; call tds_retrieve with offset ${nextOffset} for the remainder.]`,
     });
   }
   return { content };
@@ -183,7 +187,7 @@ async function handleStats(): Promise<Record<string, unknown>> {
     }
   }
   const lines = [
-    `ctxroom stats (home: ${home})`,
+    `tds stats (home: ${home})`,
     `CCR cache: ${cache.entries} entr${cache.entries === 1 ? "y" : "ies"}, ${(cache.bytes / 1024).toFixed(1)} KiB`,
     `Proxied requests: ${requests} (tokens ${before} → ${after}, saved ${saved}${before > 0 ? `, ${((saved / before) * 100).toFixed(1)}%` : ""})`,
   ];

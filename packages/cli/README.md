@@ -1,10 +1,10 @@
-# ctxroom
+# tds
 
 **Local-first context compression for AI coding agents.**
 
-`ctxroom` sits between an AI coding agent and the model. Every turn the agent
+`tds` sits between an AI coding agent and the model. Every turn the agent
 resends the whole conversation, and large blocks — files, command output, search
-results — dominate the bill. `ctxroom` shrinks those blocks on the way out, saves
+results — dominate the bill. `tds` shrinks those blocks on the way out, saves
 the originals locally, and lets the model fetch any original back by handle.
 
 Command name: **`tds`**.
@@ -12,11 +12,11 @@ Command name: **`tds`**.
 ## Install
 
 ```bash
-npm i -g ctxroom
+npm i -g token-disrespector
 tds --help
 ```
 
-Requires **Node.js >= 23.6**. Zero runtime dependencies.
+Requires **Node.js >= 20**. Zero runtime dependencies.
 
 ## What it promises
 
@@ -57,8 +57,8 @@ tds unwrap                           # remove the MCP block, restore backups
 See the [main repository](https://github.com/connorbless1990/token-disrespector#readme).
 
 **Naming note:** the command is `tds`, and internal identifiers still use the
-earlier working name `ctxroom` (data folder `~/.ctxroom`, `CTXROOM_*` env vars,
-`[ctxroom: ...]` markers) so existing installs keep working.
+earlier working name `tds` (data folder `~/.ctxroom`, `TDS_*` env vars,
+`[tds: ...]` markers) so existing installs keep working.
 
 ## Licence
 

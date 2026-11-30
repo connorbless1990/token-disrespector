@@ -184,7 +184,7 @@ async function retrieveFull(store: CcrStore, hash12: string): Promise<string> {
   return text;
 }
 
-const MARKER_RE = /\[ctxroom:compressed ([0-9a-f]{12})/;
+const MARKER_RE = /\[tds:compressed ([0-9a-f]{12})/;
 
 interface CheckResult {
   i1: boolean;
@@ -266,7 +266,7 @@ async function checkBlock(
 
 test("B1: 1000 seeded blocks satisfy the engine invariants", { timeout: 600_000 }, async () => {
   const rng = mulberry32(20260924);
-  const dir = mkdtempSync(join(tmpdir(), "ctxroom-b1-"));
+  const dir = mkdtempSync(join(tmpdir(), "tds-b1-"));
   try {
     const kinds: ShapeKind[] = [
       "text", "minified", "indented", "log", "diff", "base64", "cjk", "wrapped",
@@ -302,7 +302,7 @@ test("B1: 1000 seeded blocks satisfy the engine invariants", { timeout: 600_000 
 
 test("B1: 200KB single-line bundle — I3, no marker growth, CCR round-trip", { timeout: 300_000 }, async () => {
   const rng = mulberry32(777);
-  const dir = mkdtempSync(join(tmpdir(), "ctxroom-b1-"));
+  const dir = mkdtempSync(join(tmpdir(), "tds-b1-"));
   try {
     for (let i = 0; i < 3; i++) {
       const { content } = makeBlock(rng, "bigline");

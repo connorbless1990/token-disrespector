@@ -17,7 +17,11 @@ import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import process from "node:process";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { StatsWriter } from "@ctxroom/proxy";
+import { StatsWriter } from "@token-disrespector/proxy";
+import { applyLegacyEnv } from "@token-disrespector/core";
+
+// Honor pre-rename CTXROOM_* environment variables for this process.
+applyLegacyEnv();
 import {
   DEFAULT_PORT,
   buildLaunchEnv,
@@ -108,7 +112,7 @@ export interface CopilotRunOptions {
   /** Force a lane (native | byok) instead of auto-detecting. */
   lane?: LaneMode;
   stopProxyOnExit?: boolean;
-  /** ctxroom home dir; defaults to $CTXROOM_HOME or ~/.ctxroom. */
+  /** tds home dir; defaults to $TDS_HOME or ~/.ctxroom. */
   home?: string;
   env?: Record<string, string | undefined>;
   spawn?: (cmd: string, args: string[], env: Record<string, string>) => Promise<number>;
@@ -126,9 +130,9 @@ export interface CopilotRunOptions {
 export async function runCopilot(opts: CopilotRunOptions = {}): Promise<number> {
   const log = opts.log ?? ((l: string) => console.error(l));
   const port = opts.port ?? DEFAULT_PORT;
-  const home = opts.home ?? process.env.CTXROOM_HOME ?? path.join(os.homedir(), ".ctxroom");
+  const home = opts.home ?? process.env.TDS_HOME ?? path.join(os.homedir(), ".ctxroom");
 
-  // 1. locate (--copilot flag / CTXROOM_COPILOT_PATH override the search;
+  // 1. locate (--copilot flag / TDS_COPILOT_PATH override the search;
   //    existence of a user-supplied path is validated by cmdCopilot, so
   //    injected test paths keep flowing through the full pipeline)
   const copilotPath = opts.copilotPath === undefined ? findCopilot() : opts.copilotPath;
@@ -136,7 +140,7 @@ export async function runCopilot(opts: CopilotRunOptions = {}): Promise<number> 
     log("error: could not find the `copilot` binary — searched every $PATH dir,");
     log("       ~/.local/bin, /opt/homebrew/bin, /usr/local/bin for an executable named 'copilot'.");
     log("       point at yours:  tds copilot --copilot /path/to/your/binary");
-    log("       (or export CTXROOM_COPILOT_PATH=/path/to/your/binary)");
+    log("       (or export TDS_COPILOT_PATH=/path/to/your/binary)");
     return 1;
   }
   const realPath = resolveCopilotRealPath(copilotPath);
@@ -157,7 +161,7 @@ export async function runCopilot(opts: CopilotRunOptions = {}): Promise<number> 
       log("note: current native binary build — the redirect knobs are compiled into the");
       log("      executable (compressed) and invisible to the string scan. Proceeding on");
       log("      the NATIVE lane. For a local/self-hosted model, force BYOK:");
-      log("        tds copilot --lane byok   (with CTXROOM_COPILOT_API_URL=<your endpoint>)");
+      log("        tds copilot --lane byok   (with TDS_COPILOT_API_URL=<your endpoint>)");
     } else {
       log("error: this copilot build exposes neither COPILOT_API_URL nor COPILOT_PROVIDER_* —");
       log("       the proxy cannot be wired in. Try upgrading the CLI (headroom-style redirect).");
@@ -167,7 +171,7 @@ export async function runCopilot(opts: CopilotRunOptions = {}): Promise<number> 
   if (mode === "byok") {
     if (opts.lane) {
       log("lane: BYOK (forced) — the provider base URL points at the tds proxy;");
-      log("      set CTXROOM_COPILOT_API_URL to the endpoint the proxy should forward to");
+      log("      set TDS_COPILOT_API_URL to the endpoint the proxy should forward to");
       log("      (default: your normal Copilot upstream).");
     } else if (!native) {
       log("warning: this copilot build does not support COPILOT_API_URL — falling back to the");
@@ -222,7 +226,7 @@ export async function runCopilot(opts: CopilotRunOptions = {}): Promise<number> 
       log("      nothing was compressed. Most likely causes, in order:");
       log(`        1. this copilot build did not honor the ${mode === "byok" ? "COPILOT_PROVIDER_* (BYOK)" : "COPILOT_API_URL (native)"} env — check \`tds doctor\`;`);
       log("        2. copilot failed before its first API call (auth, missing model, bad flags) — see its output above;");
-      log(`        3. the upstream (${mode === "byok" ? process.env.CTXROOM_COPILOT_API_URL || "your endpoint" : "api.githubcopilot.com"}) is unreachable from this machine.`);
+      log(`        3. the upstream (${mode === "byok" ? process.env.TDS_COPILOT_API_URL || "your endpoint" : "api.githubcopilot.com"}) is unreachable from this machine.`);
       log(`      stats so far: ${rowsAfter} request(s) in ${home}/stats — \`tds stats --days 1\``);
     }
   }
@@ -236,20 +240,20 @@ export async function runCopilot(opts: CopilotRunOptions = {}): Promise<number> 
   return code;
 }
 
-/** `--copilot <path>` flag (or CTXROOM_COPILOT_PATH) overrides the search. */
+/** `--copilot <path>` flag (or TDS_COPILOT_PATH) overrides the search. */
 export function copilotPathOverride(flags: Record<string, string | number | boolean>, env: Record<string, string | undefined> = process.env): string | undefined {
   const flag = typeof flags.copilot === "string" ? flags.copilot : undefined;
-  return flag ?? (env.CTXROOM_COPILOT_PATH || undefined);
+  return flag ?? (env.TDS_COPILOT_PATH || undefined);
 }
 
-/** `--lane native|byok` flag (or CTXROOM_COPILOT_LANE) forces the lane. */
+/** `--lane native|byok` flag (or TDS_COPILOT_LANE) forces the lane. */
 export function laneOverride(flags: Record<string, string | number | boolean>, env: Record<string, string | undefined> = process.env): LaneMode | undefined {
-  const v = typeof flags.lane === "string" ? flags.lane : env.CTXROOM_COPILOT_LANE;
+  const v = typeof flags.lane === "string" ? flags.lane : env.TDS_COPILOT_LANE;
   return v === "native" || v === "byok" ? v : undefined;
 }
 
 /** The flags tds itself consumes; everything else is forwarded to copilot. */
-const CTXROOM_FLAGS = new Set(["port", "lane", "copilot", "config", "doctor", "stop-proxy"]);
+const TDS_FLAGS = new Set(["port", "lane", "copilot", "config", "doctor", "stop-proxy"]);
 
 /**
  * What copilot actually receives: every positional plus every flag that is
@@ -259,7 +263,7 @@ const CTXROOM_FLAGS = new Set(["port", "lane", "copilot", "config", "doctor", "s
 export function copilotSpawnArgs(flags: Record<string, string | number | boolean>, positional: string[]): string[] {
   const out = [...positional];
   for (const [k, v] of Object.entries(flags)) {
-    if (CTXROOM_FLAGS.has(k)) continue;
+    if (TDS_FLAGS.has(k)) continue;
     out.push(`--${k}`);
     if (v !== true) out.push(String(v));
   }
@@ -301,7 +305,7 @@ export async function cmdUnwrap(args: string[]): Promise<number> {
   const known = [defaultMcpConfigPath(), defaultMcpConfigPath(os.homedir(), "native")];
   let configPath = typeof flags.config === "string" ? (flags.config as string) : null;
   if (!configPath) {
-    configPath = known.find((p) => existsSync(p) && readFileSync(p, "utf8").includes("ctxroom:begin"))
+    configPath = known.find((p) => existsSync(p) && readFileSync(p, "utf8").includes("tds:begin"))
       ?? known.find((p) => existsSync(p))
       ?? known[1];
   }
@@ -338,7 +342,7 @@ export async function cmdDsh(args: string[]): Promise<number> {
     noMcp: flags["no-mcp"] === true || flags["no-mcp"] === "true",
     undo: flags["undo"] === true || flags["undo"] === "true",
     dshHome: typeof flags["dsh-home"] === "string" ? flags["dsh-home"] : undefined,
-    ctxroomHomeDir: typeof flags["home"] === "string" ? flags["home"] : undefined,
+    tdsHomeDir: typeof flags["home"] === "string" ? flags["home"] : undefined,
   });
 }
 
@@ -396,7 +400,7 @@ Usage:
   tds dsh [--upstream URL]       wire DSH through tds (opt-in; nothing runs
         [--port N]               uninvited): ensures the proxy, adds the provider
         [--provider P]           twin + agent-default flip to settings.yaml, and
-        [--model M]              the ctxroom MCP entry. After a reboot, re-run it.
+        [--model M]              the tds MCP entry. After a reboot, re-run it.
         [--undo]                 remove everything (restore backups, stop proxy)
   tds unwrap [--config PATH]     remove the marked MCP block, restore backup, stop proxy
   tds doctor [--port N]          environment checklist (exit 1 if broken)
@@ -408,14 +412,14 @@ Usage:
   tds retrieve <hash> [maxChars]   fetch a compressed original from CCR
 
 Environment:
-  CTXROOM_HOME            base dir (default ~/.ctxroom): cache/ + stats/
-  CTXROOM_COPILOT_PATH    where the copilot binary lives (same as --copilot)
-  CTXROOM_COPILOT_LANE    native|byok — same as --lane (local models: byok)
-  CTXROOM_COPILOT_API_URL where the PROXY forwards (upstream) — e.g. a local
+  TDS_HOME            base dir (default ~/.ctxroom): cache/ + stats/
+  TDS_COPILOT_PATH    where the copilot binary lives (same as --copilot)
+  TDS_COPILOT_LANE    native|byok — same as --lane (local models: byok)
+  TDS_COPILOT_API_URL where the PROXY forwards (upstream) — e.g. a local
                           OpenAI-compatible endpoint like http://localhost:8000
-  CTXROOM_CCR             on|off (default on) — off disables lossy compression
-  CTXROOM_BUDGET / CTXROOM_TOKEN_BUDGET  aggressive history compression
-  CTXROOM_MIN_INPUT_WORDS blocks below this many words are never compressed
+  TDS_CCR             on|off (default on) — off disables lossy compression
+  TDS_BUDGET / TDS_TOKEN_BUDGET  aggressive history compression
+  TDS_MIN_INPUT_WORDS blocks below this many words are never compressed
   GITHUB_COPILOT_ENTERPRISE_URL / _DOMAIN, GITHUB_COPILOT_ACCOUNT
   NODE_EXTRA_CA_CERTS     corporate TLS roots (honored by the proxy's fetch)
 `;

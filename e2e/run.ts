@@ -19,8 +19,12 @@ import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { CcrStore, type EngineMessage } from "@ctxroom/core";
-import { StatsWriter, startProxy } from "@ctxroom/proxy";
+import { CcrStore, type EngineMessage } from "@token-disrespector/core";
+import { StatsWriter, startProxy } from "@token-disrespector/proxy";
+import { applyLegacyEnv } from "@token-disrespector/core";
+
+// Honor pre-rename CTXROOM_* environment variables for this process.
+applyLegacyEnv();
 
 // ---------------------------------------------------------------------------
 // mock upstream: records every raw request
@@ -72,7 +76,7 @@ function contentOf(body: Buffer, index: number): string {
 }
 
 async function main(): Promise<number> {
-  const home = mkdtempSync(join(tmpdir(), "ctxroom-e2e-"));
+  const home = mkdtempSync(join(tmpdir(), "tds-e2e-"));
   const session = JSON.parse(
     readFileSync(fileURLToPath(new URL("../benchmarks/corpus/session.json", import.meta.url)), "utf8")
   ) as { messages: EngineMessage[] };
@@ -112,7 +116,7 @@ async function run(args: { home: string; session: EngineMessage[] }): Promise<{ 
     await client(session.slice(0, 4));
     const r1Body = upstream.captured[0].rawBody;
     const r1Json = contentOf(r1Body, 3);
-    check("R1: big JSON tool result compressed at birth", r1Json.includes("[ctxroom:compressed") && r1Json.length < originalJson.length, `${originalJson.length} → ${r1Json.length} chars`);
+    check("R1: big JSON tool result compressed at birth", r1Json.includes("[tds:compressed") && r1Json.length < originalJson.length, `${originalJson.length} → ${r1Json.length} chars`);
     check("R1: system prompt untouched (I1)", contentOf(r1Body, 0) === session[0].content);
     check("R1: small user turn untouched (I4)", contentOf(r1Body, 1) === session[1].content);
 
@@ -146,11 +150,11 @@ async function run(args: { home: string; session: EngineMessage[] }): Promise<{ 
     const originalSearch = session[7].content as string;
 
     check("R3: the request-1 compressed message stays byte-identical (frozen under budget)", r3Json === r1Json);
-    check("R3: newly-arrived log tool result compressed", r3Logs.includes("[ctxroom:compressed") && r3Logs.length < originalLogs.length, `${originalLogs.length} → ${r3Logs.length} chars`);
-    check("R3: newly-arrived search tool result compressed", r3Search.includes("[ctxroom:compressed") && r3Search.length < originalSearch.length, `${originalSearch.length} → ${r3Search.length} chars`);
+    check("R3: newly-arrived log tool result compressed", r3Logs.includes("[tds:compressed") && r3Logs.length < originalLogs.length, `${originalLogs.length} → ${r3Logs.length} chars`);
+    check("R3: newly-arrived search tool result compressed", r3Search.includes("[tds:compressed") && r3Search.length < originalSearch.length, `${originalSearch.length} → ${r3Search.length} chars`);
 
     // ---- CCR retrieval (I9) against the real cache dir
-    const marker = /\[ctxroom:compressed ([0-9a-f]{12})/.exec(r1Json);
+    const marker = /\[tds:compressed ([0-9a-f]{12})/.exec(r1Json);
     const store = new CcrStore({ dir: join(home, "cache") });
     const retrieved = marker ? await store.retrieve(marker[1], { maxChars: 1_000_000 }) : null;
     check("CCR: retrieve returns the exact original bytes (I9)", retrieved?.text === originalJson && retrieved?.truncated === false, `${originalJson.length} chars round-trip`);

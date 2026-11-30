@@ -38,7 +38,7 @@ if (timeoutFlag) {
   const inline = timeoutFlag.includes("=") ? timeoutFlag.split("=")[1] : argv[argv.indexOf(timeoutFlag) + 1];
   timeoutMs = Number(inline);
 } else {
-  timeoutMs = Number(process.env.CTXROOM_LIVE_TIMEOUT_MS ?? 3_600_000);
+  timeoutMs = Number(process.env.TDS_LIVE_TIMEOUT_MS ?? 3_600_000);
 }
 if (!Number.isFinite(timeoutMs)) {
   console.error("--timeout-ms expects a number (ms)");
@@ -55,7 +55,7 @@ async function quietWindowGate(label: string): Promise<boolean> {
     let ttftS: number | null = null;
     let alive = false;
     try {
-      const res = await fetch(`${(process.env.CTXROOM_LIVE_MODEL_URL ?? "http://127.0.0.1:8000").replace(/\/$/, "")}/v1/chat/completions`, {
+      const res = await fetch(`${(process.env.TDS_LIVE_MODEL_URL ?? "http://127.0.0.1:8000").replace(/\/$/, "")}/v1/chat/completions`, {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ model: "incoai/Qwen3.8-27B-Splash", stream: true, max_tokens: 1, messages: [{ role: "user", content: "ping" }] }),

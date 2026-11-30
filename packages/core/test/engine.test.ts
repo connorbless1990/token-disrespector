@@ -25,7 +25,7 @@ const corpus = (name: string): string =>
   readFileSync(fileURLToPath(new URL(`../../../benchmarks/corpus/${name}`, import.meta.url)), "utf8");
 
 function makeEngine(ccrEnabled = true): { engine: Engine; dir: string } {
-  const dir = mkdtempSync(join(tmpdir(), "ctxroom-eng-"));
+  const dir = mkdtempSync(join(tmpdir(), "tds-eng-"));
   const cfg = resolveEngineConfig(
     { ccr: { enabled: ccrEnabled, dir: join(dir, "cache") } },
     {} as NodeJS.ProcessEnv
@@ -118,7 +118,7 @@ test("lossy replacements carry a CCR marker with a resolvable hash", async () =>
   const { engine, dir } = makeEngine();
   const res = await engine.compress([systemMsg, smallUser, bigJson]);
   const replaced = res.messages[2].content as string;
-  const m = /\[ctxroom:compressed ([0-9a-f]{12})/.exec(replaced);
+  const m = /\[tds:compressed ([0-9a-f]{12})/.exec(replaced);
   assert.ok(m, "marker must be present on the compressed tool result");
   // I9: retrieval returns the exact original (full window)
   const got = await engine.ccrStore.retrieve(m![1], { maxChars: 1_000_000 });
@@ -150,7 +150,7 @@ test("send-form re-application: a big tool result compressed at birth stays comp
   const res1 = await engine.compress(req1);
   const forwarded1 = res1.messages[3].content as string;
   assert.ok(forwarded1.length < bigJson.content.length, "request 1 must be compressed");
-  assert.ok(forwarded1.includes("[ctxroom:compressed"), "must carry the marker");
+  assert.ok(forwarded1.includes("[tds:compressed"), "must carry the marker");
 
   // Request 2: the CLIENT resends the ORIGINAL big content (it keeps its own copy),
   // plus a new user turn. The engine must re-apply the same replacement bytes.
@@ -193,7 +193,7 @@ test("identical resend of an already-forwarded state changes nothing (cache-safe
 });
 
 test("budget mode compresses old zones over budget, leaves compressed ones frozen", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "ctxroom-budget-"));
+  const dir = mkdtempSync(join(tmpdir(), "tds-budget-"));
   const cfg = resolveEngineConfig(
     {
       ccr: { enabled: true, dir: join(dir, "cache") },

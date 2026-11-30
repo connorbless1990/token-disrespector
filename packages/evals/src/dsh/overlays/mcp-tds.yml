@@ -1,12 +1,12 @@
-# Arm T/P only: the ctxroom MCP server (retrieve + stats tools).
+# Arm T/P only: the tds MCP server (retrieve + stats tools).
 - insert:
-    - id: mcp-ctxroom
+    - id: mcp-tds
       name: '@deepseek-ai/dsh-mcp-client'
       config:
-        serverName: ctxroom
+        serverName: tds
         transport: stdio
         command: node
         args: ["/Users/akshaysingh/Dev/Deepseek/packages/mcp/src/index.ts"]
         env:
-          CTXROOM_HOME: /Users/akshaysingh/.ctxroom
+          TDS_HOME: /Users/akshaysingh/.ctxroom
         failOnStartupError: true

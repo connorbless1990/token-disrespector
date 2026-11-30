@@ -11,8 +11,8 @@ import { mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { CcrStore } from "@ctxroom/core";
-import { startProxy, StatsWriter } from "@ctxroom/proxy";
+import { CcrStore } from "@token-disrespector/core";
+import { startProxy, StatsWriter } from "@token-disrespector/proxy";
 import {
   buildLaunchEnv,
   classifyBuild,
@@ -109,7 +109,7 @@ test("buildLaunchEnv: BYOK strips the native-lane vars", () => {
 // ---------------------------------------------------------------------------
 
 test("findCopilot: locates an executable, skips non-executable, returns null when absent", () => {
-  const dir = mkdtempSync(join(tmpdir(), "ctxroom-bin-"));
+  const dir = mkdtempSync(join(tmpdir(), "tds-bin-"));
   try {
     const good = join(dir, "copilot");
     writeFileSync(good, "#!/bin/sh\necho fake\n");
@@ -126,7 +126,7 @@ test("findCopilot: locates an executable, skips non-executable, returns null whe
 });
 
 test("findCopilot: follows a SYMLINK to an executable (npm/bun/brew layout)", () => {
-  const base = mkdtempSync(join(tmpdir(), "ctxroom-symlink-"));
+  const base = mkdtempSync(join(tmpdir(), "tds-symlink-"));
   try {
     // Real binary lives in a package dir; a symlink in a PATH dir points at it.
     const pkg = join(base, "node_modules", "@github", "copilot", "bin");
@@ -149,7 +149,7 @@ test("findCopilot: follows a SYMLINK to an executable (npm/bun/brew layout)", ()
 });
 
 test("findCopilot: skips a dangling symlink (target missing)", () => {
-  const base = mkdtempSync(join(tmpdir(), "ctxroom-dangle-"));
+  const base = mkdtempSync(join(tmpdir(), "tds-dangle-"));
   try {
     const bin = join(base, "bin");
     mkdirSync(bin);
@@ -160,22 +160,22 @@ test("findCopilot: skips a dangling symlink (target missing)", () => {
   }
 });
 
-test("copilotPathOverride: --copilot flag beats CTXROOM_COPILOT_PATH env", () => {
-  assert.equal(copilotPathOverride({ copilot: "/a" }, { CTXROOM_COPILOT_PATH: "/b" }), "/a");
-  assert.equal(copilotPathOverride({}, { CTXROOM_COPILOT_PATH: "/b" }), "/b");
+test("copilotPathOverride: --copilot flag beats TDS_COPILOT_PATH env", () => {
+  assert.equal(copilotPathOverride({ copilot: "/a" }, { TDS_COPILOT_PATH: "/b" }), "/a");
+  assert.equal(copilotPathOverride({}, { TDS_COPILOT_PATH: "/b" }), "/b");
   assert.equal(copilotPathOverride({}, {}), undefined);
   assert.equal(copilotPathOverride({ copilot: false } as Record<string, string | number | boolean>), undefined, "boolean flag is not a path");
 });
 
-test("laneOverride: --lane flag beats CTXROOM_COPILOT_LANE env; bad values ignored", () => {
-  assert.equal(laneOverride({ lane: "byok" }, { CTXROOM_COPILOT_LANE: "native" }), "byok");
-  assert.equal(laneOverride({}, { CTXROOM_COPILOT_LANE: "native" }), "native");
+test("laneOverride: --lane flag beats TDS_COPILOT_LANE env; bad values ignored", () => {
+  assert.equal(laneOverride({ lane: "byok" }, { TDS_COPILOT_LANE: "native" }), "byok");
+  assert.equal(laneOverride({}, { TDS_COPILOT_LANE: "native" }), "native");
   assert.equal(laneOverride({ lane: "weird" } as Record<string, string | number | boolean>), undefined);
   assert.equal(laneOverride({}, {}), undefined);
 });
 
 test("detectBuildKind: Mach-O and ELF are native, text is js, missing is null", () => {
-  const dir = mkdtempSync(join(tmpdir(), "ctxroom-kind-"));
+  const dir = mkdtempSync(join(tmpdir(), "tds-kind-"));
   try {
     const macho = join(dir, "copilot-macho");
     writeFileSync(macho, Buffer.from([0xcf, 0xfa, 0xed, 0xfe, 0x03, 0x00, 0x00, 0x00, 0, 0, 0, 0]));
@@ -195,18 +195,18 @@ test("detectBuildKind: Mach-O and ELF are native, text is js, missing is null", 
   }
 });
 
-test("copilotSpawnArgs: forwards copilot flags, keeps ctxroom's own", () => {
+test("copilotSpawnArgs: forwards copilot flags, keeps tds's own", () => {
   const { flags, positional } = parseArgs(["-p", "hi there", "--model", "qwen", "--port", "9000", "--stop-proxy"]);
   const out = copilotSpawnArgs(flags, positional);
   assert.ok(out.includes("-p") && out.includes("hi there"), "prompt passthrough");
   const mi = out.indexOf("--model");
   assert.ok(mi !== -1 && out[mi + 1] === "qwen", "--model forwarded with its value");
-  assert.ok(!out.includes("--port"), "ctxroom's own --port is not forwarded");
-  assert.ok(!out.includes("--stop-proxy"), "ctxroom's own --stop-proxy is not forwarded");
+  assert.ok(!out.includes("--port"), "tds's own --port is not forwarded");
+  assert.ok(!out.includes("--stop-proxy"), "tds's own --stop-proxy is not forwarded");
 });
 
 test("classifyBuild: a JS loader resolving to a platform binary is 'native'", () => {
-  const base = mkdtempSync(join(tmpdir(), "ctxroom-classify-"));
+  const base = mkdtempSync(join(tmpdir(), "tds-classify-"));
   try {
     const pkg = join(base, "node_modules", "@github", "copilot");
     mkdirSync(pkg, { recursive: true });
@@ -241,7 +241,7 @@ test("mcpEntry + defaultMcpConfigPath: native builds get mcp-config.json with ty
   assert.deepEqual(native.args, ["/abs/mcp.ts"]);
   assert.equal(native.type, "local", "native schema carries type");
   assert.deepEqual(native.tools, ["*"], "native schema carries tools");
-  assert.equal(native.name, "ctxroom", "name stays (it is the object key / array field)");
+  assert.equal(native.name, "tds", "name stays (it is the object key / array field)");
 
   const js = mcpEntry("/abs/mcp.ts") as { type?: string; tools?: string[] };
   assert.equal(js.type, undefined, "js shape stays minimal");
@@ -249,7 +249,7 @@ test("mcpEntry + defaultMcpConfigPath: native builds get mcp-config.json with ty
 });
 
 test("scanBundle: finds markers byte-embedded in the platform binary of an npm install", () => {
-  const base = mkdtempSync(join(tmpdir(), "ctxroom-nativescan-"));
+  const base = mkdtempSync(join(tmpdir(), "tds-nativescan-"));
   try {
     // Fake npm global layout: loader + optional-dep platform binary.
     const pkg = join(base, "node_modules", "@github", "copilot");
@@ -287,7 +287,7 @@ test("scanBundle: finds markers byte-embedded in the platform binary of an npm i
 });
 
 test("runCopilot: forced --lane byok proceeds even when the scan sees nothing", async () => {
-  const home = mkdtempSync(join(tmpdir(), "ctxroom-forcelane-"));
+  const home = mkdtempSync(join(tmpdir(), "tds-forcelane-"));
   const port = 18907;
   let seenEnv: Record<string, string> | null = null;
   const logs: string[] = [];
@@ -316,7 +316,7 @@ test("runCopilot: forced --lane byok proceeds even when the scan sees nothing", 
 });
 
 test("runCopilot: native binary with an invisible bundle assumes the native lane", async () => {
-  const home = mkdtempSync(join(tmpdir(), "ctxroom-natassumed-"));
+  const home = mkdtempSync(join(tmpdir(), "tds-natassumed-"));
   const port = 18908;
   // A "binary" with a Mach-O header so detectBuildKind classifies it native.
   const fakeBin = join(home, "copilot-bin");
@@ -348,7 +348,7 @@ test("runCopilot: native binary with an invisible bundle assumes the native lane
 });
 
 test("feature detection: finds COPILOT_API_URL in a temp bundle, honors roots", () => {
-  const root = mkdtempSync(join(tmpdir(), "ctxroom-bundle-"));
+  const root = mkdtempSync(join(tmpdir(), "tds-bundle-"));
   try {
     const pkg = join(root, "copilot", "pkg");
     mkdirSync(pkg, { recursive: true });
@@ -367,7 +367,7 @@ test("feature detection: finds COPILOT_API_URL in a temp bundle, honors roots", 
 });
 
 test("feature detection: no marker → unsupported", () => {
-  const root = mkdtempSync(join(tmpdir(), "ctxroom-bundle2-"));
+  const root = mkdtempSync(join(tmpdir(), "tds-bundle2-"));
   try {
     writeFileSync(join(root, "app.js"), "var a = 1;");
     const res = scanBundle({ roots: [root] });
@@ -383,18 +383,18 @@ test("feature detection: no marker → unsupported", () => {
 // ---------------------------------------------------------------------------
 
 test("mcp merge into an empty file: creates mcpServers list (spec shape) + backup", () => {
-  const dir = mkdtempSync(join(tmpdir(), "ctxroom-mcp-"));
+  const dir = mkdtempSync(join(tmpdir(), "tds-mcp-"));
   const p = join(dir, "mcp.json");
   try {
     writeFileSync(p, "");
     const res = mergeMcpConfig(p, mcpEntry("/abs/mcp/src/index.ts"));
     assert.equal(res.ok, true);
     const raw = readFileSync(p, "utf8");
-    assert.ok(raw.includes("// ctxroom:begin"), "marked block present");
+    assert.ok(raw.includes("// tds:begin"), "marked block present");
     assert.ok(raw.includes('"mcpServers"'));
     const j = JSON.parse(stripJsoncComments(raw)) as { mcpServers: Record<string, unknown>[] };
     assert.equal(j.mcpServers.length, 1);
-    assert.equal((j.mcpServers[0] as { name: string }).name, "ctxroom");
+    assert.equal((j.mcpServers[0] as { name: string }).name, "tds");
     assert.deepEqual((j.mcpServers[0] as { args: string[] }).args, ["/abs/mcp/src/index.ts"]);
     assert.ok(statSync(`${p}.ctxroom.bak`).size === 0, "backup of the empty original exists");
   } finally {
@@ -403,7 +403,7 @@ test("mcp merge into an empty file: creates mcpServers list (spec shape) + backu
 });
 
 test("mcp merge preserves every other byte; object-shaped mcpServers gets a keyed entry", () => {
-  const dir = mkdtempSync(join(tmpdir(), "ctxroom-mcp-"));
+  const dir = mkdtempSync(join(tmpdir(), "tds-mcp-"));
   const p = join(dir, "mcp.json");
   try {
     const original = [
@@ -430,8 +430,8 @@ test("mcp merge preserves every other byte; object-shaped mcpServers gets a keye
 
     const j = JSON.parse(stripJsoncComments(merged)) as { mcpServers: Record<string, { command: string; args: string[] }> };
     assert.ok(j.mcpServers.github, "existing server survives");
-    assert.equal(j.mcpServers.ctxroom.command, "node");
-    assert.ok(Array.isArray(j.mcpServers.ctxroom.args));
+    assert.equal(j.mcpServers.tds.command, "node");
+    assert.ok(Array.isArray(j.mcpServers.tds.args));
     // no trailing comma issues: re-parse is the proof
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -439,7 +439,7 @@ test("mcp merge preserves every other byte; object-shaped mcpServers gets a keye
 });
 
 test("mcp merge into an array-shaped mcpServers, idempotent on re-merge", () => {
-  const dir = mkdtempSync(join(tmpdir(), "ctxroom-mcp-"));
+  const dir = mkdtempSync(join(tmpdir(), "tds-mcp-"));
   const p = join(dir, "mcp.json");
   try {
     writeFileSync(p, '{\n  "mcpServers": [\n    { "name": "other", "command": "x" }\n  ]\n}\n');
@@ -447,19 +447,19 @@ test("mcp merge into an array-shaped mcpServers, idempotent on re-merge", () => 
     assert.equal(mergeMcpConfig(p, mcpEntry("/b.ts")).ok, true); // re-merge
     const raw = readFileSync(p, "utf8");
     const j = JSON.parse(stripJsoncComments(raw)) as { mcpServers: { name: string; args: string[] }[] };
-    assert.equal(j.mcpServers.length, 2, "no duplicate ctxroom entries");
-    const ctx = j.mcpServers.filter((s) => s.name === "ctxroom");
+    assert.equal(j.mcpServers.length, 2, "no duplicate tds entries");
+    const ctx = j.mcpServers.filter((s) => s.name === "tds");
     assert.equal(ctx.length, 1);
     assert.deepEqual(ctx[0].args, ["/b.ts"], "re-merge updates the path in place");
     assert.ok(raw.includes('"name": "other"'), "other entry intact");
-    assert.equal((raw.match(/ctxroom:begin/g) ?? []).length, 1, "exactly one marked block");
+    assert.equal((raw.match(/tds:begin/g) ?? []).length, 1, "exactly one marked block");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 });
 
 test("mcp unwrap: round-trip restores the exact original bytes", () => {
-  const dir = mkdtempSync(join(tmpdir(), "ctxroom-mcp-"));
+  const dir = mkdtempSync(join(tmpdir(), "tds-mcp-"));
   const p = join(dir, "mcp.json");
   try {
     const original = [
@@ -486,7 +486,7 @@ test("mcp unwrap: round-trip restores the exact original bytes", () => {
 });
 
 test("mcp unwrap without backup: surgical removal keeps valid JSONC", () => {
-  const dir = mkdtempSync(join(tmpdir(), "ctxroom-mcp-"));
+  const dir = mkdtempSync(join(tmpdir(), "tds-mcp-"));
   const p = join(dir, "mcp.json");
   try {
     writeFileSync(p, '');
@@ -496,7 +496,7 @@ test("mcp unwrap without backup: surgical removal keeps valid JSONC", () => {
     const res = unwrapMcpConfig(p);
     assert.equal(res.ok, true, res.detail);
     const raw = readFileSync(p, "utf8");
-    assert.ok(!raw.includes("ctxroom:begin"), "block removed");
+    assert.ok(!raw.includes("tds:begin"), "block removed");
     JSON.parse(stripJsoncComments(raw)); // still valid
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -504,7 +504,7 @@ test("mcp unwrap without backup: surgical removal keeps valid JSONC", () => {
 });
 
 test("mcp merge never writes an invalid config (corrupt input → backup restored)", () => {
-  const dir = mkdtempSync(join(tmpdir(), "ctxroom-mcp-"));
+  const dir = mkdtempSync(join(tmpdir(), "tds-mcp-"));
   const p = join(dir, "mcp.json");
   try {
     const corrupt = '{ "mcpServers": [ { broken json !!! ';
@@ -531,7 +531,7 @@ function statSyncSafe(p: string): boolean {
 // ---------------------------------------------------------------------------
 
 test("doctor: healthy environment → all items ok, not broken", async () => {
-  const home = mkdtempSync(join(tmpdir(), "ctxroom-doctor-"));
+  const home = mkdtempSync(join(tmpdir(), "tds-doctor-"));
   const binDir = join(home, "bin");
   await mkdir(binDir, { recursive: true });
   const stub = join(binDir, "copilot");
@@ -544,7 +544,7 @@ test("doctor: healthy environment → all items ok, not broken", async () => {
       home,
       copilotPath: stub,
       scan: { supported: true, markers: { COPILOT_API_URL: true, COPILOT_PROVIDER_BASE_URL: true }, bundlePath: stub, filesScanned: 1 },
-      env: { ...process.env, CTXROOM_HOME: home, GH_TOKEN: "ghp_test" } as Record<string, string | undefined>,
+      env: { ...process.env, TDS_HOME: home, GH_TOKEN: "ghp_test" } as Record<string, string | undefined>,
     });
     for (const item of report.items) {
       assert.ok(item.ok, `${item.label} should pass: ${item.detail}`);
@@ -556,14 +556,14 @@ test("doctor: healthy environment → all items ok, not broken", async () => {
 });
 
 test("doctor: missing copilot → broken", async () => {
-  const home = mkdtempSync(join(tmpdir(), "ctxroom-doctor-"));
+  const home = mkdtempSync(join(tmpdir(), "tds-doctor-"));
   try {
     const report = await runDoctor({
       port: 18798,
       home,
       copilotPath: null, // injected: not found
       scan: { supported: false, markers: {}, bundlePath: null, filesScanned: 0 },
-      env: { ...process.env, CTXROOM_HOME: home } as Record<string, string | undefined>,
+      env: { ...process.env, TDS_HOME: home } as Record<string, string | undefined>,
     });
     assert.equal(report.broken, true);
     assert.ok(report.items.some((i) => !i.ok && i.label.includes("copilot CLI")));
@@ -577,7 +577,7 @@ test("doctor: missing copilot → broken", async () => {
 // ---------------------------------------------------------------------------
 
 test("runCopilot: native lane end-to-end (env, mcp config, exit code, proxy left running)", async () => {
-  const home = mkdtempSync(join(tmpdir(), "ctxroom-flow-"));
+  const home = mkdtempSync(join(tmpdir(), "tds-flow-"));
   const dir = join(home, "bin");
   await mkdir(dir, { recursive: true });
   const stub = join(dir, "copilot");
@@ -622,13 +622,13 @@ test("runCopilot: native lane end-to-end (env, mcp config, exit code, proxy left
 
     // MCP config: marked block registered, original bytes preserved.
     const merged = readFileSync(configPath, "utf8");
-    assert.ok(merged.includes("// ctxroom:begin"));
+    assert.ok(merged.includes("// tds:begin"));
     assert.ok(merged.includes('"userTheme": "dark"'), "pre-existing key preserved");
     // No mcpServers existed → the root placement creates the spec-literal
-    // LIST shape: {"name":"ctxroom","command":"node","args":[...]}
+    // LIST shape: {"name":"tds","command":"node","args":[...]}
     const j = JSON.parse(stripJsoncComments(merged)) as { mcpServers: { name: string; command: string; args: string[] }[] };
-    const entry = j.mcpServers.find((s) => s.name === "ctxroom");
-    assert.ok(entry, "ctxroom registered");
+    const entry = j.mcpServers.find((s) => s.name === "tds");
+    assert.ok(entry, "tds registered");
     assert.equal(entry!.command, "node");
     const mcpPath = entry!.args[0];
     assert.equal(mcpPath, resolveMcpServerPath(fileURLToPath(new URL("../src/index.ts", import.meta.url))));
@@ -644,7 +644,7 @@ test("runCopilot: native lane end-to-end (env, mcp config, exit code, proxy left
 });
 
 test("runCopilot: BYOK fallback warns and strips native-lane vars", async () => {
-  const home = mkdtempSync(join(tmpdir(), "ctxroom-flow-byok-"));
+  const home = mkdtempSync(join(tmpdir(), "tds-flow-byok-"));
   const proxy = await startProxy({
     port: 0,
     env: {} as NodeJS.ProcessEnv,
@@ -678,7 +678,7 @@ test("runCopilot: BYOK fallback warns and strips native-lane vars", async () => 
 });
 
 test("runCopilot A4: zero requests → loud diagnostic, exit code unchanged", async () => {
-  const home = mkdtempSync(join(tmpdir(), "ctxroom-a4-"));
+  const home = mkdtempSync(join(tmpdir(), "tds-a4-"));
   const proxy = await startProxy({
     port: 0,
     env: {} as NodeJS.ProcessEnv,
@@ -707,7 +707,7 @@ test("runCopilot A4: zero requests → loud diagnostic, exit code unchanged", as
 });
 
 test("runCopilot A4: requests recorded during the run → no diagnostic", async () => {
-  const home = mkdtempSync(join(tmpdir(), "ctxroom-a4b-"));
+  const home = mkdtempSync(join(tmpdir(), "tds-a4b-"));
   const proxy = await startProxy({
     port: 0,
     env: {} as NodeJS.ProcessEnv,
@@ -741,7 +741,7 @@ test("runCopilot A4: requests recorded during the run → no diagnostic", async 
 });
 
 test("runCopilot A4: trivial --version exits with zero requests silently", async () => {
-  const home = mkdtempSync(join(tmpdir(), "ctxroom-a4c-"));
+  const home = mkdtempSync(join(tmpdir(), "tds-a4c-"));
   const proxy = await startProxy({
     port: 0,
     env: {} as NodeJS.ProcessEnv,
@@ -799,7 +799,7 @@ test("cmdCopilot: --copilot pointing at a missing path fails early (no proxy, no
 });
 
 test("ensureProxy + stopProxy: real detached lifecycle on an ephemeral port", async () => {
-  const home = mkdtempSync(join(tmpdir(), "ctxroom-lifecycle-"));
+  const home = mkdtempSync(join(tmpdir(), "tds-lifecycle-"));
   const port = 18901;
   try {
     // health check must see nothing at first
@@ -832,9 +832,9 @@ test("ensureProxy + stopProxy: real detached lifecycle on an ephemeral port", as
 // ---------------------------------------------------------------------------
 
 test("runRetrieve: exact original, and a clean failure for unknown hashes", async () => {
-  const home = mkdtempSync(join(tmpdir(), "ctxroom-cli-"));
-  const prev = process.env.CTXROOM_HOME;
-  process.env.CTXROOM_HOME = home;
+  const home = mkdtempSync(join(tmpdir(), "tds-cli-"));
+  const prev = process.env.TDS_HOME;
+  process.env.TDS_HOME = home;
   try {
     const store = new CcrStore();
     await store.store("retrievable original content for the cli test");
@@ -844,15 +844,15 @@ test("runRetrieve: exact original, and a clean failure for unknown hashes", asyn
     const badCode = await runRetrieve("deadbeef0000");
     assert.equal(badCode, 1);
   } finally {
-    process.env.CTXROOM_HOME = prev;
+    process.env.TDS_HOME = prev;
     rmSync(home, { recursive: true, force: true });
   }
 });
 
 test("runSimulate: offline engine run over a temp prompt file", async () => {
-  const home = mkdtempSync(join(tmpdir(), "ctxroom-cli-"));
-  const prev = process.env.CTXROOM_HOME;
-  process.env.CTXROOM_HOME = home;
+  const home = mkdtempSync(join(tmpdir(), "tds-cli-"));
+  const prev = process.env.TDS_HOME;
+  process.env.TDS_HOME = home;
   try {
     const json = JSON.stringify(
       {
@@ -887,15 +887,15 @@ test("runSimulate: offline engine run over a temp prompt file", async () => {
       console.log = origLog;
     }
   } finally {
-    process.env.CTXROOM_HOME = prev;
+    process.env.TDS_HOME = prev;
     rmSync(home, { recursive: true, force: true });
   }
 });
 
 test("runStats: aggregates the local JSONL", async () => {
-  const home = mkdtempSync(join(tmpdir(), "ctxroom-cli-"));
-  const prev = process.env.CTXROOM_HOME;
-  process.env.CTXROOM_HOME = home;
+  const home = mkdtempSync(join(tmpdir(), "tds-cli-"));
+  const prev = process.env.TDS_HOME;
+  process.env.TDS_HOME = home;
   try {
     const writer = new StatsWriter(undefined, home);
     const day = new Date().toISOString().slice(0, 10);
@@ -917,7 +917,7 @@ test("runStats: aggregates the local JSONL", async () => {
       console.log = origLog;
     }
   } finally {
-    process.env.CTXROOM_HOME = prev;
+    process.env.TDS_HOME = prev;
     rmSync(home, { recursive: true, force: true });
   }
 });

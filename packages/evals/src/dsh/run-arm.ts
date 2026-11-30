@@ -3,7 +3,7 @@
  *
  *   runArm({ arm: "T" | "C" | "P", index, load })
  *
- * Arm T = incoai-tds (proxy :8788, CCR on) + ctxroom MCP tools.
+ * Arm T = incoai-tds (proxy :8788, CCR on) + tds MCP tools.
  * Arm C = incoai (direct :8000), no MCP tools.
  * Arm P = incoai-tds with the proxy at --ccr off (pure passthrough).
  *
@@ -38,13 +38,13 @@ export interface RunArmOpts {
 
 const HOME = os.homedir();
 const DSH_HOME = process.env.DSH_HOME ?? join(HOME, ".dsh");
-const CTXROOM_HOME = process.env.CTXROOM_HOME ?? join(HOME, ".ctxroom");
+const TDS_HOME = process.env.TDS_HOME ?? join(HOME, ".ctxroom");
 const SETTINGS = join(DSH_HOME, "settings.yaml");
 const PROXY_PORT = 8788;
 const PROXY_URL = `http://127.0.0.1:${PROXY_PORT}`;
-const MODEL_URL = (process.env.CTXROOM_LIVE_MODEL_URL ?? "http://127.0.0.1:8000").replace(/\/$/, "");
+const MODEL_URL = (process.env.TDS_LIVE_MODEL_URL ?? "http://127.0.0.1:8000").replace(/\/$/, "");
 const REPO_ROOT = join(import.meta.dirname, "..", "..", "..");
-const TDS_REPO = process.env.CTXROOM_DSH_AB_REPO ?? REPO_ROOT;
+const TDS_REPO = process.env.TDS_DSH_AB_REPO ?? REPO_ROOT;
 
 const providerFor: Record<Arm, string> = { T: "incoai-tds", C: "incoai", P: "incoai-tds" };
 const ccrFor: Record<Arm, "on" | "off" | "n/a"> = { T: "on", C: "n/a", P: "off" };
@@ -155,7 +155,7 @@ async function ensureProxyMode(arm: Arm): Promise<void> {
   if (want === "off") args.push("--ccr", "off");
   const child = spawn(process.execPath, args, {
     cwd: TDS_REPO,
-    env: { ...process.env, CTXROOM_COPILOT_API_URL: MODEL_URL, CTXROOM_HOME },
+    env: { ...process.env, TDS_COPILOT_API_URL: MODEL_URL, TDS_HOME },
     stdio: ["ignore", "ignore", "pipe"],
     detached: true,
   });
@@ -266,8 +266,8 @@ function zstdDecodeFrame(buf: Uint8Array, start: number, end: number): string {
 
 /** The concurrent load session: copilot E4 shape, routed DIRECT at :8000. */
 function startLoadSession(quiet: (s: string) => void): { child: ChildProcess; stop: () => void; done: Promise<{ code: number | null }> } {
-  const work = mkdtempSync(join(os.tmpdir(), "ctxroom-ab-load-"));
-  const repo = mkdtempSync(join(os.tmpdir(), "ctxroom-ab-loadrepo-"));
+  const work = mkdtempSync(join(os.tmpdir(), "tds-ab-load-"));
+  const repo = mkdtempSync(join(os.tmpdir(), "tds-ab-loadrepo-"));
   writeFileSync(join(repo, "logs.txt"), "seed load\n".repeat(500));
   const copilot = execFileSync("which", ["copilot"], { encoding: "utf8" }).trim();
   const child = spawn(copilot, ["-p", "Read logs.txt and say the first word.", "--allow-all-tools"], {
@@ -306,7 +306,7 @@ export async function runArm(opts: RunArmOpts): Promise<Record<string, unknown>>
     proxyCcr: ccrFor[arm],
     load,
     startedAt: new Date().toISOString(),
-    dsh: process.env.CTXROOM_LIVE_DSH ?? "dsh",
+    dsh: process.env.TDS_LIVE_DSH ?? "dsh",
   };
 
   // preflight
@@ -319,12 +319,12 @@ export async function runArm(opts: RunArmOpts): Promise<Record<string, unknown>>
     await ensureProxyMode(arm);
 
     // seed + overlay
-    const repo = mkdtempSync(join(os.tmpdir(), `ctxroom-ab-${arm}-`));
+    const repo = mkdtempSync(join(os.tmpdir(), `tds-ab-${arm}-`));
     const seedData = writeSeed(repo);
-    const work = mkdtempSync(join(os.tmpdir(), `ctxroom-ab-${arm}-work-`));
+    const work = mkdtempSync(join(os.tmpdir(), `tds-ab-${arm}-work-`));
     const overlay = join(work, "overlay.yml");
     const parts = [readFileSync(join(import.meta.dirname, "overlays", "common.yml"), "utf8")];
-    if (arm !== "C") parts.push(readFileSync(join(import.meta.dirname, "overlays", "mcp-ctxroom.yml"), "utf8"));
+    if (arm !== "C") parts.push(readFileSync(join(import.meta.dirname, "overlays", "mcp-tds.yml"), "utf8"));
     writeFileSync(overlay, parts.join("\n\n"));
 
     manifest.repoChars = seedData.totalChars;
@@ -353,9 +353,9 @@ export async function runArm(opts: RunArmOpts): Promise<Record<string, unknown>>
 
     activeRestore = () => restoreProvider(backup);
     await new Promise<void>((resolve) => {
-      const child = spawn(process.env.CTXROOM_LIVE_DSH ?? "dsh", ["--profile", "headless", "--patch", overlay, TASK], {
+      const child = spawn(process.env.TDS_LIVE_DSH ?? "dsh", ["--profile", "headless", "--patch", overlay, TASK], {
         cwd: repo,
-        env: { ...process.env, DSH_TELEMETRY_DISABLED: "1", CTXROOM_HOME },
+        env: { ...process.env, DSH_TELEMETRY_DISABLED: "1", TDS_HOME },
         stdio: ["ignore", "pipe", "pipe"],
       });
       activeChild = child;
@@ -396,7 +396,7 @@ export async function runArm(opts: RunArmOpts): Promise<Record<string, unknown>>
     } else {
       manifest.sessionFileMissing = true;
     }
-    const stats = await statsInWindow(join(CTXROOM_HOME, "stats", new Date().toISOString().slice(0, 10) + ".jsonl"), startedAt);
+    const stats = await statsInWindow(join(TDS_HOME, "stats", new Date().toISOString().slice(0, 10) + ".jsonl"), startedAt);
     if (stats.length > 0) writeFileSync(join(runDir, "stats.jsonl"), stats.map((s) => JSON.stringify(s)).join("\n") + "\n");
     writeFileSync(join(runDir, "answer.txt"), stdout);
     writeFileSync(join(runDir, "stderr.txt"), stderr.slice(-8000));

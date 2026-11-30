@@ -2,7 +2,7 @@
  * Machine-readable eval reports.
  *
  * Every eval writes a JSON document of this shape to `evals/reports/`
- * (overridable via CTXROOM_EVAL_REPORTS_DIR) and prints a human summary.
+ * (overridable via TDS_EVAL_REPORTS_DIR) and prints a human summary.
  * The JSON is the contract: CI can diff it, the README cites it, and a
  * future regression shows up as a changed number rather than a broken
  * assertion.
@@ -24,7 +24,7 @@ export interface EvalReport {
 }
 
 export function reportsDir(): string {
-  return process.env.CTXROOM_EVAL_REPORTS_DIR ?? join(process.cwd(), "evals", "reports");
+  return process.env.TDS_EVAL_REPORTS_DIR ?? join(process.cwd(), "evals", "reports");
 }
 
 export function writeReport(r: EvalReport): string {

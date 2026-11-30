@@ -30,17 +30,17 @@ Exact shape (`dsh-mcp-client/README.md` "Minimal configuration"):
 
 ```yaml
 - insert:
-    - id: mcp-ctxroom
+    - id: mcp-tds
       name: '@deepseek-ai/dsh-mcp-client'
       config:
-        serverName: ctxroom          # [A-Za-z0-9_-]{1,32}; tool namespace
+        serverName: tds          # [A-Za-z0-9_-]{1,32}; tool namespace
         transport: stdio
         command: node
         args: ["<tds repo>/packages/mcp/src/index.ts"]   # needs Node >= 23.6 (type stripping)
-        env: { CTXROOM_HOME: /Users/akshaysingh/.ctxroom }
+        env: { TDS_HOME: /Users/akshaysingh/.ctxroom }
 ```
 
-- Tools surface as `mcp__ctxroom__ctxroom_retrieve` / `mcp__ctxroom__ctxroom_stats`
+- Tools surface as `mcp__tds__tds_retrieve` / `mcp__tds__tds_stats`
   (README "Tool naming"; `lib/index.js:59-60`). `env` merges over a scrubbed ambient env;
   `failOnStartupError` default false (a dead MCP server never blocks the harness — verify the
   tool list before trusting a run).

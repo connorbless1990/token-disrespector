@@ -38,8 +38,8 @@ import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 export const DEFAULT_PORT = 8788;
-export const MCP_BEGIN = "// ctxroom:begin";
-export const MCP_END = "// ctxroom:end";
+export const MCP_BEGIN = "// tds:begin";
+export const MCP_END = "// tds:end";
 
 // ---------------------------------------------------------------------------
 // 1. Locate the Copilot CLI
@@ -433,7 +433,7 @@ export function buildLaunchEnv(base: Record<string, string | undefined>, port: n
 // 4. Proxy lifecycle (ensure running / stop)
 // ---------------------------------------------------------------------------
 
-export function pidfileFor(port: number, home: string = process.env.CTXROOM_HOME ?? path.join(os.homedir(), ".ctxroom")): string {
+export function pidfileFor(port: number, home: string = process.env.TDS_HOME ?? path.join(os.homedir(), ".ctxroom")): string {
   return path.join(home, `proxy-${port}.json`);
 }
 
@@ -465,7 +465,7 @@ export interface EnsureProxyOptions {
   cliPath?: string;
   /**
    * Extra env for the detached spawn (applied over the inherited env, under
-   * CTXROOM_HOME). The DSH adapter uses this to pin the proxy's upstream.
+   * TDS_HOME). The DSH adapter uses this to pin the proxy's upstream.
    */
   env?: Record<string, string>;
   log?: (line: string) => void;
@@ -478,7 +478,7 @@ export interface EnsureProxyOptions {
  */
 export async function ensureProxy(opts: EnsureProxyOptions = {}): Promise<{ port: number; started: boolean; pid?: number }> {
   const port = opts.port ?? DEFAULT_PORT;
-  const home = opts.home ?? process.env.CTXROOM_HOME ?? path.join(os.homedir(), ".ctxroom");
+  const home = opts.home ?? process.env.TDS_HOME ?? path.join(os.homedir(), ".ctxroom");
   const log = opts.log ?? (() => {});
   const healthUrl = `http://127.0.0.1:${port}/health`;
 
@@ -506,7 +506,7 @@ export async function ensureProxy(opts: EnsureProxyOptions = {}): Promise<{ port
   const child: ChildProcess = spawn(process.execPath, [cliPath, "proxy", "--port", String(port)], {
     detached: true,
     stdio: "ignore",
-    env: { ...process.env, CTXROOM_HOME: home, ...opts.env },
+    env: { ...process.env, TDS_HOME: home, ...opts.env },
   });
   child.unref();
 
@@ -532,7 +532,7 @@ export async function ensureProxy(opts: EnsureProxyOptions = {}): Promise<{ port
 
 export async function stopProxy(opts: { port?: number; home?: string; log?: (l: string) => void } = {}): Promise<{ stopped: boolean }> {
   const port = opts.port ?? DEFAULT_PORT;
-  const home = opts.home ?? process.env.CTXROOM_HOME ?? path.join(os.homedir(), ".ctxroom");
+  const home = opts.home ?? process.env.TDS_HOME ?? path.join(os.homedir(), ".ctxroom");
   const log = opts.log ?? (() => {});
   const pidfile = pidfileFor(port, home);
 
@@ -604,7 +604,7 @@ export function mcpEntry(mcpSrcPath: string, kind: "native" | "js" = "js"): Reco
   // the KEY (renderBlock strips it from the fields); for a list it is a
   // spec-literal field. The current native build's schema (observed via
   // `copilot mcp add`) additionally carries type + tools.
-  const entry: Record<string, unknown> = { name: "ctxroom", command: "node", args: [mcpSrcPath] };
+  const entry: Record<string, unknown> = { name: "tds", command: "node", args: [mcpSrcPath] };
   if (kind === "native") {
     entry.type = "local";
     entry.tools = ["*"];
@@ -788,7 +788,7 @@ function entryLine(entry: Record<string, unknown>, indent: string): string {
  * Render the marked block for the given placement:
  *  - "array" entry  → the entry object itself (list shape, spec-literal
  *    {name, command, args}).
- *  - "object" key   → "ctxroom": {command, args} (object shape: the key IS
+ *  - "object" key   → "tds": {command, args} (object shape: the key IS
  *    the name, per MCP convention).
  *  - "root" create  → a new "mcpServers" list (spec-literal shape).
  */
@@ -806,7 +806,7 @@ function renderBlock(entry: Record<string, unknown>, placement: "array" | "objec
   }
   if (placement === "object") {
     const { name: _name, ...rest } = entry as { name?: string } & Record<string, unknown>;
-    return [marker1, `${indent}${JSON.stringify(String(_name ?? "ctxroom"))}: ${JSON.stringify(rest)}`, marker2].join("\n");
+    return [marker1, `${indent}${JSON.stringify(String(_name ?? "tds"))}: ${JSON.stringify(rest)}`, marker2].join("\n");
   }
   return [marker1, entryLine(entry, indent), marker2].join("\n");
 }
@@ -905,7 +905,7 @@ function insertBlockInContainer(raw: string, c: Container, placement: "array" | 
 }
 
 /**
- * Merge the ctxroom MCP registration into the config.
+ * Merge the tds MCP registration into the config.
  *
  * Safe-edit contract: the pristine original is backed up exactly once
  * (`<path>.ctxroom.bak`); only the marked block is added/replaced; every
@@ -972,7 +972,7 @@ function lastRootBrace(raw: string): number {
 }
 
 /**
- * Remove the ctxroom MCP registration.
+ * Remove the tds MCP registration.
  *
  *  - When a backup of the pristine original exists: restore it verbatim
  *    (the true undo — this also reverts any manual drift inside the file).

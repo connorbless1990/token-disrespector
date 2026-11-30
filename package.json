@@ -31,6 +31,10 @@
     "packages/*"
   ],
   "scripts": {
+    "build": "tsc -b tsconfig.build.json",
+    "prepare": "npm run build",
+    "pretest": "npm run build",
+    "precheck": "npm run build",
     "test": "node --test packages/*/test/*.test.ts --test-reporter=spec",
     "test:core": "node --test packages/core/test/*.test.ts",
     "test:proxy": "node --test packages/proxy/test/*.test.ts",
@@ -48,6 +52,6 @@
     "typescript": "^5.7.0"
   },
   "engines": {
-    "node": ">=23.6"
+    "node": ">=20"
   }
 }

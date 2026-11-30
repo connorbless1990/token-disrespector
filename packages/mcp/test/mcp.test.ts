@@ -12,7 +12,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { CcrStore } from "@ctxroom/core";
+import { CcrStore } from "@token-disrespector/core";
 import { dispatch, TOOLS, SERVER_INFO } from "../src/index.ts";
 
 const MCP_SRC = fileURLToPath(new URL("../src/index.ts", import.meta.url));
@@ -86,7 +86,7 @@ class Client {
 }
 
 async function makeHome(): Promise<{ home: string; store: CcrStore }> {
-  const home = mkdtempSync(join(tmpdir(), "ctxroom-mcp-"));
+  const home = mkdtempSync(join(tmpdir(), "tds-mcp-"));
   await mkdir(join(home, "cache"), { recursive: true });
   await mkdir(join(home, "stats"), { recursive: true });
   return { home, store: new CcrStore({ dir: join(home, "cache") }) };
@@ -96,7 +96,7 @@ async function makeHome(): Promise<{ home: string; store: CcrStore }> {
 
 test("handshake: initialize → initialized → tools/list", async () => {
   const { home, store } = await makeHome();
-  const client = new Client({ CTXROOM_HOME: home });
+  const client = new Client({ TDS_HOME: home });
   try {
     const init = (await client.rpc("initialize", { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "test" } })) as {
       protocolVersion: string;
@@ -105,7 +105,7 @@ test("handshake: initialize → initialized → tools/list", async () => {
     };
     assert.equal(init.protocolVersion, "2024-11-05");
     assert.ok(init.capabilities.tools, "must advertise tools capability");
-    assert.equal(init.serverInfo.name, "ctxroom");
+    assert.equal(init.serverInfo.name, "tds");
 
     await client.notify("notifications/initialized");
 
@@ -113,8 +113,8 @@ test("handshake: initialize → initialized → tools/list", async () => {
       tools: { name: string; description: string; inputSchema: Record<string, unknown> }[];
     };
     const names = list.tools.map((t) => t.name).sort();
-    assert.deepEqual(names, ["ctxroom_retrieve", "ctxroom_stats"]);
-    const retrieve = list.tools.find((t) => t.name === "ctxroom_retrieve")!;
+    assert.deepEqual(names, ["tds_retrieve", "tds_stats"]);
+    const retrieve = list.tools.find((t) => t.name === "tds_retrieve")!;
     assert.deepEqual((retrieve.inputSchema as { required?: string[] }).required, ["hash"]);
   } finally {
     await client.close();
@@ -124,10 +124,10 @@ test("handshake: initialize → initialized → tools/list", async () => {
 
 test("retrieve returns the exact original bytes (I9)", async () => {
   const { home, store } = await makeHome();
-  const client = new Client({ CTXROOM_HOME: home });
+  const client = new Client({ TDS_HOME: home });
   try {
     const hash = await store.store(ORIGINAL);
-    const res = (await client.rpc("tools/call", { name: "ctxroom_retrieve", arguments: { hash: hash! } })) as {
+    const res = (await client.rpc("tools/call", { name: "tds_retrieve", arguments: { hash: hash! } })) as {
       content: { type: string; text: string }[];
       isError?: boolean;
     };
@@ -142,18 +142,18 @@ test("retrieve returns the exact original bytes (I9)", async () => {
 
 test("retrieve windows with truncation note and offset continuation", async () => {
   const { home, store } = await makeHome();
-  const client = new Client({ CTXROOM_HOME: home });
+  const client = new Client({ TDS_HOME: home });
   try {
     const big = "B".repeat(50_000);
     const hash = await store.store(big);
-    const first = (await client.rpc("tools/call", { name: "ctxroom_retrieve", arguments: { hash: hash!, maxChars: 10_000 } })) as {
+    const first = (await client.rpc("tools/call", { name: "tds_retrieve", arguments: { hash: hash!, maxChars: 10_000 } })) as {
       content: { type: string; text: string }[];
     };
     assert.equal(first.content[0].text, "B".repeat(10_000));
     assert.equal(first.content.length, 2, "truncation note present");
     assert.match(first.content[1].text, /offset 10000/);
 
-    const rest = (await client.rpc("tools/call", { name: "ctxroom_retrieve", arguments: { hash: hash!, offset: 10_000, maxChars: 50_000 } })) as {
+    const rest = (await client.rpc("tools/call", { name: "tds_retrieve", arguments: { hash: hash!, offset: 10_000, maxChars: 50_000 } })) as {
       content: { type: string; text: string }[];
     };
     assert.equal(rest.content.length, 1, "final window is not truncated");
@@ -166,9 +166,9 @@ test("retrieve windows with truncation note and offset continuation", async () =
 
 test("retrieve of an unknown hash is a tool error, not a crash", async () => {
   const { home } = await makeHome();
-  const client = new Client({ CTXROOM_HOME: home });
+  const client = new Client({ TDS_HOME: home });
   try {
-    const res = (await client.rpc("tools/call", { name: "ctxroom_retrieve", arguments: { hash: "deadbeef0000" } })) as { isError?: boolean; content: { text: string }[] };
+    const res = (await client.rpc("tools/call", { name: "tds_retrieve", arguments: { hash: "deadbeef0000" } })) as { isError?: boolean; content: { text: string }[] };
     assert.equal(res.isError, true);
     assert.match(res.content[0].text, /no original found/);
   } finally {
@@ -181,7 +181,7 @@ test("B6: full session over one real pipe — initialize → tools/list → tool
   const { home, store } = await makeHome();
   const found = await store.store(ORIGINAL);
   assert.ok(found);
-  const client = new Client({ CTXROOM_HOME: home });
+  const client = new Client({ TDS_HOME: home });
   try {
     // 1 — handshake
     const init = (await client.rpc("initialize", {
@@ -189,15 +189,15 @@ test("B6: full session over one real pipe — initialize → tools/list → tool
       capabilities: {},
       clientInfo: { name: "b6-session" },
     })) as { protocolVersion: string; serverInfo: { name: string } };
-    assert.equal(init.serverInfo.name, "ctxroom");
+    assert.equal(init.serverInfo.name, "tds");
     await client.notify("notifications/initialized");
 
     // 2 — tools/list
     const list = (await client.rpc("tools/list")) as { tools: { name: string }[] };
-    assert.deepEqual(list.tools.map((t) => t.name).sort(), ["ctxroom_retrieve", "ctxroom_stats"]);
+    assert.deepEqual(list.tools.map((t) => t.name).sort(), ["tds_retrieve", "tds_stats"]);
 
     // 3 — tools/call: retrieve the found handle (I9, byte-exact)
-    const hit = (await client.rpc("tools/call", { name: "ctxroom_retrieve", arguments: { hash: found! } })) as {
+    const hit = (await client.rpc("tools/call", { name: "tds_retrieve", arguments: { hash: found! } })) as {
       content: { text: string }[];
       isError?: boolean;
     };
@@ -205,7 +205,7 @@ test("B6: full session over one real pipe — initialize → tools/list → tool
     assert.equal(hit.content[0].text, ORIGINAL);
 
     // 4 — tools/call: retrieve a not-found handle ⇒ tool error, session survives
-    const miss = (await client.rpc("tools/call", { name: "ctxroom_retrieve", arguments: { hash: "000000000000" } })) as {
+    const miss = (await client.rpc("tools/call", { name: "tds_retrieve", arguments: { hash: "000000000000" } })) as {
       content: { text: string }[];
       isError?: boolean;
     };
@@ -213,7 +213,7 @@ test("B6: full session over one real pipe — initialize → tools/list → tool
     assert.match(miss.content[0].text, /no original found/);
 
     // 5 — the server must still serve after the error (same pipe, same session)
-    const again = (await client.rpc("tools/call", { name: "ctxroom_retrieve", arguments: { hash: found! } })) as {
+    const again = (await client.rpc("tools/call", { name: "tds_retrieve", arguments: { hash: found! } })) as {
       content: { text: string }[];
       isError?: boolean;
     };
@@ -225,7 +225,7 @@ test("B6: full session over one real pipe — initialize → tools/list → tool
   }
 });
 
-test("ctxroom_stats reports cache size and per-day totals", async () => {
+test("tds_stats reports cache size and per-day totals", async () => {
   const { home } = await makeHome();
   await new CcrStore({ dir: join(home, "cache") }).store("one");
   await new CcrStore({ dir: join(home, "cache") }).store("two");
@@ -238,9 +238,9 @@ test("ctxroom_stats reports cache size and per-day totals", async () => {
       "\n",
     "utf8"
   );
-  const client = new Client({ CTXROOM_HOME: home });
+  const client = new Client({ TDS_HOME: home });
   try {
-    const res = (await client.rpc("tools/call", { name: "ctxroom_stats", arguments: {} })) as { content: { text: string }[]; isError?: boolean };
+    const res = (await client.rpc("tools/call", { name: "tds_stats", arguments: {} })) as { content: { text: string }[]; isError?: boolean };
     assert.equal(res.isError, undefined);
     assert.match(res.content[0].text, /2 entries/);
     assert.match(res.content[0].text, /Proxied requests: 2/);
@@ -255,7 +255,7 @@ test("ctxroom_stats reports cache size and per-day totals", async () => {
 
 test("protocol errors: parse error, invalid request, unknown method, unknown tool", async () => {
   const { home } = await makeHome();
-  const client = new Client({ CTXROOM_HOME: home });
+  const client = new Client({ TDS_HOME: home });
   try {
     await client.notify("initialize", {}); // prime the handshake so the server is "ready"
     client.send("not json at all");
@@ -281,7 +281,7 @@ test("protocol errors: parse error, invalid request, unknown method, unknown too
 
 test("stdin EOF exits cleanly with code 0", async () => {
   const { home } = await makeHome();
-  const client = new Client({ CTXROOM_HOME: home });
+  const client = new Client({ TDS_HOME: home });
   const code = await client.close();
   assert.equal(code, 0);
   await rmSync(home, { recursive: true, force: true });
@@ -293,28 +293,28 @@ test("stdin EOF exits cleanly with code 0", async () => {
 
 test("dispatch: entries stored after the shared store's cold scan still resolve", async () => {
   const { home, store } = await makeHome();
-  const prevHome = process.env.CTXROOM_HOME;
-  process.env.CTXROOM_HOME = home;
+  const prevHome = process.env.TDS_HOME;
+  process.env.TDS_HOME = home;
   try {
     // 1. Prime the shared store (cold scan happens on first lookup).
     const early = await store.store("early entry, stored before the server would cold-scan");
-    await dispatch({ method: "tools/call", params: { name: "ctxroom_retrieve", arguments: { hash: early } } });
+    await dispatch({ method: "tools/call", params: { name: "tds_retrieve", arguments: { hash: early } } });
 
     // 2. A NEW entry stored afterwards (what the proxy does all session).
     const late = await store.store("late entry, stored after the cold scan");
 
-    const res = (await dispatch({ method: "tools/call", params: { name: "ctxroom_retrieve", arguments: { hash: late } } })) as { content: { text: string }[]; isError?: boolean };
+    const res = (await dispatch({ method: "tools/call", params: { name: "tds_retrieve", arguments: { hash: late } } })) as { content: { text: string }[]; isError?: boolean };
     assert.equal(res.isError, undefined);
     assert.equal(res.content[0].text, "late entry, stored after the cold scan");
   } finally {
-    process.env.CTXROOM_HOME = prevHome;
+    process.env.TDS_HOME = prevHome;
     await rmSync(home, { recursive: true, force: true });
   }
 });
 
 test("dispatch: tool specs match the wire contract", () => {
-  const retrieve = TOOLS.find((t) => t.name === "ctxroom_retrieve")!;
-  const stats = TOOLS.find((t) => t.name === "ctxroom_stats")!;
+  const retrieve = TOOLS.find((t) => t.name === "tds_retrieve")!;
+  const stats = TOOLS.find((t) => t.name === "tds_stats")!;
   assert.ok(retrieve.description.length > 0);
   assert.ok(stats.description.length > 0);
   assert.equal((retrieve.inputSchema as { type: string }).type, "object");
@@ -326,6 +326,6 @@ test("SERVER_INFO.version matches package.json", () => {
   const pkg = JSON.parse(
     readFileSync(new URL("../package.json", import.meta.url), "utf8"),
   ) as { name: string; version: string };
-  assert.equal(SERVER_INFO.name, "ctxroom");
+  assert.equal(SERVER_INFO.name, "tds");
   assert.equal(SERVER_INFO.version, pkg.version);
 });

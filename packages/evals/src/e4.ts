@@ -1,14 +1,14 @@
 /**
- * E4 — live end-to-end: real copilot CLI + real local model + ctxroom proxy
+ * E4 — live end-to-end: real copilot CLI + real local model + tds proxy
  * + CCR. The one eval that touches the whole stack in production shape:
- *   seeded repo ─▶ copilot (BYOK lane) ─▶ ctxroom proxy ─▶ local model
+ *   seeded repo ─▶ copilot (BYOK lane) ─▶ tds proxy ─▶ local model
  *                  └ tool results (big log) compressed + CCR-stored
  *
- * Gated: runs only with --live / CTXROOM_LIVE_EVAL=1. Knobs:
- *   CTXROOM_LIVE_MODEL_URL  default http://localhost:8000
- *   CTXROOM_LIVE_MODEL      default incoai/Qwen3.8-27B-Splash
- *   CTXROOM_LIVE_COPILOT    default ~/.local/bin/copilot
- *   CTXROOM_LIVE_TIMEOUT_MS default 900000 (a local reasoning model can
+ * Gated: runs only with --live / TDS_LIVE_EVAL=1. Knobs:
+ *   TDS_LIVE_MODEL_URL  default http://localhost:8000
+ *   TDS_LIVE_MODEL      default incoai/Qwen3.8-27B-Splash
+ *   TDS_LIVE_COPILOT    default ~/.local/bin/copilot
+ *   TDS_LIVE_TIMEOUT_MS default 900000 (a local reasoning model can
  *   spend most of the budget thinking; the CCR evidence is what counts)
  *
  * Never a silent failure: every precondition is checked and reported.
@@ -19,8 +19,8 @@ import { mkdir, readdir, readFile } from "node:fs/promises";
 import os from "node:os";
 import { join } from "node:path";
 const tmpdir = os.tmpdir;
-import { CcrStore } from "@ctxroom/core";
-import { startProxy } from "@ctxroom/proxy";
+import { CcrStore } from "@token-disrespector/core";
+import { startProxy } from "@token-disrespector/proxy";
 
 export interface E4Result {
   pass: boolean;
@@ -74,7 +74,7 @@ async function runCopilot(copilot: string, cwd: string, env: Record<string, stri
         p.kill("SIGKILL");
         resolve({ code: -1, stdout, stderr: stderr + "\n[e4: copilot timed out — killed]" });
       }
-    }, Number(process.env.CTXROOM_LIVE_TIMEOUT_MS ?? 900_000));
+    }, Number(process.env.TDS_LIVE_TIMEOUT_MS ?? 900_000));
     p.on("error", (e) => {
       if (!settled) {
         settled = true;
@@ -93,9 +93,9 @@ async function runCopilot(copilot: string, cwd: string, env: Record<string, stri
 }
 
 export async function runE4(): Promise<E4Result> {
-  const modelUrl = (process.env.CTXROOM_LIVE_MODEL_URL ?? "http://localhost:8000").replace(/\/$/, "");
-  const model = process.env.CTXROOM_LIVE_MODEL ?? "incoai/Qwen3.8-27B-Splash";
-  const copilot = process.env.CTXROOM_LIVE_COPILOT ?? join(os.homedir(), ".local", "bin", "copilot");
+  const modelUrl = (process.env.TDS_LIVE_MODEL_URL ?? "http://localhost:8000").replace(/\/$/, "");
+  const model = process.env.TDS_LIVE_MODEL ?? "incoai/Qwen3.8-27B-Splash";
+  const copilot = process.env.TDS_LIVE_COPILOT ?? join(os.homedir(), ".local", "bin", "copilot");
 
   if (!existsSync(copilot)) {
     return { pass: false, text: `E4: copilot not found at ${copilot}`, detail: { reason: "copilot-missing" } };
@@ -108,8 +108,8 @@ export async function runE4(): Promise<E4Result> {
     return { pass: false, text: `E4: model unreachable at ${modelUrl} (${String(e)})`, detail: { reason: "model-unreachable" } };
   }
 
-  const home = mkdtempSync(join(tmpdir(), "ctxroom-e4-home-"));
-  const repo = mkdtempSync(join(tmpdir(), "ctxroom-e4-repo-"));
+  const home = mkdtempSync(join(tmpdir(), "tds-e4-home-"));
+  const repo = mkdtempSync(join(tmpdir(), "tds-e4-repo-"));
   const { logContent } = seedRepo(repo);
   try {
     const ccrDir = join(home, "cache");
@@ -119,11 +119,11 @@ export async function runE4(): Promise<E4Result> {
 
     // upstreamBase is the endpoint ROOT: the proxy appends the client's full
     // path (/v1/chat/completions) to it. A /v1 suffix here would double up.
-    // CTXROOM_HOME pins the stats JSONL into the temp home (the StatsWriter
+    // TDS_HOME pins the stats JSONL into the temp home (the StatsWriter
     // otherwise falls back to the real ~/.ctxroom of the running process).
     const proxy = await startProxy({
       port: 0,
-      env: { ...process.env, CTXROOM_HOME: home },
+      env: { ...process.env, TDS_HOME: home },
       upstreamBase: modelUrl,
       config: { ccr: { enabled: true, dir: ccrDir } },
     });
@@ -133,7 +133,7 @@ export async function runE4(): Promise<E4Result> {
       COPILOT_PROVIDER_TYPE: "openai",
       COPILOT_PROVIDER_WIRE_API: "completions",
       COPILOT_MODEL: model,
-      CTXROOM_HOME: home,
+      TDS_HOME: home,
       COPILOT_API_URL: "", // make sure the native lane is not active
     });
     await proxy.close();

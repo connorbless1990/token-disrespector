@@ -2,11 +2,11 @@
  * DSH (DeepSeek Harness) integration — the `tds dsh` adapter.
  *
  * tds-for-DSH is opt-in and process-scoped:
- *  - the proxy is a detached child process (pidfile under the ctxroom home)
+ *  - the proxy is a detached child process (pidfile under the tds home)
  *    — never a system service, nothing auto-starts on boot;
  *  - config is applied as MARKED BLOCKS in two DSH-owned files:
  *      <dshHome>/settings.yaml       (provider twin + agent-default flip)
- *      <dshHome>/cordis.patch.yml    (ctxroom MCP insert; home-level, all profiles)
+ *      <dshHome>/cordis.patch.yml    (tds MCP insert; home-level, all profiles)
  *    each with a one-time pristine `.ctxroom.bak` backup; `--undo` restores;
  *  - zero dependencies: the files are handled by a strict YAML-subset parser
  *    (yaml-subset.ts). Files using syntax outside the subset are REFUSED,
@@ -35,8 +35,8 @@ import { diffPaths, getIn, pathIgnored, parseYaml, type YamlValue } from "./yaml
 export const TDS_BEGIN = "# tds:begin";
 export const TDS_END = "# tds:end";
 export const TDS_BLOCK_NOTE = "managed by `tds dsh` (remove: `tds dsh --undo`)";
-export const MCP_ENTRY_ID = "mcp-ctxroom";
-export const MCP_SERVER_NAME = "ctxroom";
+export const MCP_ENTRY_ID = "mcp-tds";
+export const MCP_SERVER_NAME = "tds";
 export const MCP_PLUGIN = "@deepseek-ai/dsh-mcp-client";
 
 export interface DshResult {
@@ -57,9 +57,9 @@ export function dshHomeDir(override?: string, env: Record<string, string | undef
   return path.resolve(raw);
 }
 
-/** ctxroom home: $CTXROOM_HOME > ~/.ctxroom. */
-export function ctxroomHome(env: Record<string, string | undefined> = process.env): string {
-  const raw = env.CTXROOM_HOME;
+/** tds home: $TDS_HOME > ~/.ctxroom. */
+export function tdsHome(env: Record<string, string | undefined> = process.env): string {
+  const raw = env.TDS_HOME;
   if (!raw) return path.join(os.homedir(), ".ctxroom");
   if (raw === "~") return os.homedir();
   if (raw.startsWith("~/") || raw.startsWith("~\\")) return path.join(os.homedir(), raw.slice(2));
@@ -389,7 +389,7 @@ export function renderSettingsCreateBlock(plan: TwinPlan, withDefault = true): s
  * same shape DSH writes when you mount a plugin); a bare top-level
  * `id:` item would target a plugin that is not in any bundle.
  */
-export function renderMcpEntry(nodePath: string, mcpSrcPath: string, ctxroomHomeDir: string): string[] {
+export function renderMcpEntry(nodePath: string, mcpSrcPath: string, tdsHomeDir: string): string[] {
   return [
     `${TDS_BEGIN} — ${TDS_BLOCK_NOTE}`,
     `- insert:`,
@@ -402,7 +402,7 @@ export function renderMcpEntry(nodePath: string, mcpSrcPath: string, ctxroomHome
     `        args:`,
     `          - ${mcpSrcPath}`,
     `        env:`,
-    `          CTXROOM_HOME: ${ctxroomHomeDir}`,
+    `          TDS_HOME: ${tdsHomeDir}`,
     `        failOnStartupError: false`,
     TDS_END,
   ];
@@ -780,7 +780,7 @@ export interface PatchMergeOpts extends PatchFsOpts {
   entry: string[]; // rendered lines (markers included)
 }
 
-/** True when a patch file already carries the ctxroom MCP entry (either shape). */
+/** True when a patch file already carries the tds MCP entry (either shape). */
 export function patchHasMcpEntry(raw: string): boolean {
   const parsed = parseYaml(raw);
   if (!parsed.ok || parsed.value?.kind !== "seq") return false;
@@ -909,7 +909,7 @@ export function unmergeDshPatch(patchPath: string, o: PatchFsOpts = {}): DshResu
     return {
       ok: true,
       detail: patchHasMcpEntry(raw)
-        ? "no marked block (added manually?) — left in place; remove the mcp-ctxroom entry by hand if unwanted"
+        ? "no marked block (added manually?) — left in place; remove the mcp-tds entry by hand if unwanted"
         : "no tds block found; nothing to remove",
     };
   }
@@ -923,7 +923,7 @@ export function unmergeDshPatch(patchPath: string, o: PatchFsOpts = {}): DshResu
   return { ok: true, detail: "marked block removed" };
 }
 
-/** Files (home + profile patches) that currently carry the ctxroom entry. */
+/** Files (home + profile patches) that currently carry the tds entry. */
 export function findMcpEntryFiles(dshHome: string): string[] {
   const candidates = [path.join(dshHome, "cordis.patch.yml"), ...profilePatchPaths(dshHome)];
   const out: string[] = [];
@@ -1007,7 +1007,7 @@ export async function dshDoctorItems(opts: {
   items.push({
     ok: true,
     soft: true,
-    label: "dsh mcp entry (ctxroom)",
+    label: "dsh mcp entry (tds)",
     detail: mcpFiles.length > 0
       ? mcpFiles.join(", ")
       : "not present (optional — the agent cannot retrieve compressed originals without it)",
@@ -1066,7 +1066,7 @@ export interface DshRunOptions {
   noMcp?: boolean;
   undo?: boolean;
   dshHome?: string;
-  ctxroomHomeDir?: string;
+  tdsHomeDir?: string;
   env?: Record<string, string | undefined>;
   log?: (line: string) => void;
   /** Injectable lifecycle (tests); defaults to the real ensure/stop/health. */
@@ -1096,14 +1096,14 @@ function normalizeUpstream(u: string): string | null {
  * `tds dsh` — wire DSH through tds (or undo it):
  *   1. ensure the proxy (detached, pidfile, health-waited; upstream checked)
  *   2. settings.yaml: provider twin + agent-default flip (marked, validated)
- *   3. cordis.patch.yml: ctxroom MCP insert (home-level; all profiles)
+ *   3. cordis.patch.yml: tds MCP insert (home-level; all profiles)
  */
 export async function runDsh(opts: DshRunOptions = {}): Promise<number> {
   const log = opts.log ?? ((l: string) => console.log(l));
   const env = opts.env ?? process.env;
   const port = opts.port ?? DEFAULT_PORT;
   const dshHome = dshHomeDir(opts.dshHome, env);
-  const cHome = opts.ctxroomHomeDir ?? ctxroomHome(env);
+  const cHome = opts.tdsHomeDir ?? tdsHome(env);
   const settingsPath = path.join(dshHome, "settings.yaml");
   const patchPath = path.join(dshHome, "cordis.patch.yml");
   const health = opts.health ?? healthOk;
@@ -1112,7 +1112,7 @@ export async function runDsh(opts: DshRunOptions = {}): Promise<number> {
   const ensureFn =
     opts.ensure ??
     ((o: { port: number; home: string; upstream: string }) =>
-      ensureProxy({ port: o.port, home: o.home, env: { CTXROOM_COPILOT_API_URL: o.upstream }, log }));
+      ensureProxy({ port: o.port, home: o.home, env: { TDS_COPILOT_API_URL: o.upstream }, log }));
 
   // --- undo: remove everything, in reverse order of application ---
   if (opts.undo) {
@@ -1134,11 +1134,11 @@ export async function runDsh(opts: DshRunOptions = {}): Promise<number> {
   }
 
   // --- apply ---
-  const upstreamRaw = opts.upstream ?? env.CTXROOM_COPILOT_API_URL;
+  const upstreamRaw = opts.upstream ?? env.TDS_COPILOT_API_URL;
   if (!upstreamRaw) {
     log("error: no upstream endpoint — where should the proxy forward?");
     log("       pass --upstream http://127.0.0.1:8000 (your model's endpoint root, NO /v1)");
-    log("       or export CTXROOM_COPILOT_API_URL before running `tds dsh`.");
+    log("       or export TDS_COPILOT_API_URL before running `tds dsh`.");
     return 1;
   }
   const upstream = normalizeUpstream(upstreamRaw);

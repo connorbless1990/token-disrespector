@@ -1,7 +1,7 @@
 {
-  "name": "@ctxroom/mcp",
+  "name": "@token-disrespector/mcp",
   "version": "1.0.0",
-  "description": "Minimal MCP stdio server exposing CCR retrieval (ctxroom_retrieve) and stats (ctxroom_stats) to agent hosts.",
+  "description": "Minimal MCP stdio server exposing CCR retrieval (tds_retrieve) and stats (tds_stats) to agent hosts.",
   "license": "MIT",
   "author": "Akshay Singh",
   "repository": {
@@ -26,22 +26,29 @@
     "proxy"
   ],
   "type": "module",
-  "main": "src/index.ts",
+  "main": "dist/index.js",
   "exports": {
-    ".": "./src/index.ts"
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
   },
   "dependencies": {
-    "@ctxroom/core": "1.0.0"
+    "@token-disrespector/core": "1.0.0"
   },
   "engines": {
-    "node": ">=23.6"
+    "node": ">=20"
   },
   "publishConfig": {
     "access": "public"
   },
   "files": [
-    "src/**/*.ts",
+    "dist",
     "README.md",
     "LICENSE"
-  ]
+  ],
+  "types": "dist/index.d.ts",
+  "scripts": {
+    "prepublishOnly": "npm --prefix ../.. run build"
+  }
 }

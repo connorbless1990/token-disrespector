@@ -67,7 +67,7 @@ function buildTree(base: string, kind: "loader+binary" | "script" | "binary-only
 }
 
 test("B5: install-tree matrix — detection per shape", () => {
-  const base = mkdtempSync(join(tmpdir(), "ctxroom-matrix-"));
+  const base = mkdtempSync(join(tmpdir(), "tds-matrix-"));
   try {
     const lb = buildTree(base, "loader+binary");
     assert.ok(lb.found, "npm layout loader must be found");
@@ -158,7 +158,7 @@ const SHAPES: Record<string, string> = {
 };
 
 test("B5: MCP shape matrix — exact merge block, byte-identical unwrap round-trip", () => {
-  const base = mkdtempSync(join(tmpdir(), "ctxroom-mcpmatrix-"));
+  const base = mkdtempSync(join(tmpdir(), "tds-mcpmatrix-"));
   try {
     for (const [name, original] of Object.entries(SHAPES)) {
       const p = join(base, `mcp-${name}.json`);
@@ -168,14 +168,14 @@ test("B5: MCP shape matrix — exact merge block, byte-identical unwrap round-tr
       const res = mergeMcpConfig(p, mcpEntry("/abs/mcp.ts", "native"));
       assert.equal(res.ok, true, `${name}: merge must succeed (${res.detail})`);
       const merged = readFileSync(p, "utf8");
-      assert.equal((merged.match(/ctxroom:begin/g) ?? []).length, 1, `${name}: exactly one marked block`);
+      assert.equal((merged.match(/tds:begin/g) ?? []).length, 1, `${name}: exactly one marked block`);
       const parsed = JSON.parse(stripJsoncComments(merged)) as { mcpServers: unknown };
-      assert.ok(JSON.stringify(parsed).includes("ctxroom"), `${name}: entry present after merge`);
+      assert.ok(JSON.stringify(parsed).includes("tds"), `${name}: entry present after merge`);
       assert.ok(JSON.stringify(parsed).includes('"type":"local"') || JSON.stringify(parsed).includes('"type": "local"'), `${name}: native schema carried`);
 
       // Re-merge must stay idempotent (block replaced, not duplicated).
       assert.equal(mergeMcpConfig(p, mcpEntry("/abs2/mcp.ts", "native")).ok, true, `${name}: re-merge`);
-      assert.equal((readFileSync(p, "utf8").match(/ctxroom:begin/g) ?? []).length, 1, `${name}: still one block`);
+      assert.equal((readFileSync(p, "utf8").match(/tds:begin/g) ?? []).length, 1, `${name}: still one block`);
 
       // Unwrap restores the exact original bytes.
       const un = unwrapMcpConfig(p);

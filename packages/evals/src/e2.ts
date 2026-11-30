@@ -22,13 +22,13 @@
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { CcrStore, Engine, resolveEngineConfig, type EngineMessage } from "@ctxroom/core";
+import { CcrStore, Engine, resolveEngineConfig, type EngineMessage } from "@token-disrespector/core";
 import { generateCorpus, DEFAULT_SEED, type Shape } from "./corpus.ts";
 import { writeReport, pct, type EvalReport } from "./report.ts";
 
 export const E2_TARGET_AGREEMENT = 0.95;
 
-const MARKER_RE = /\[ctxroom:compressed ([0-9a-f]{12})/g;
+const MARKER_RE = /\[tds:compressed ([0-9a-f]{12})/g;
 
 /** The mock model: a deterministic fact extractor over the text it receives. */
 type FactFn = (ctx: string[]) => string;
@@ -127,7 +127,7 @@ export interface E2Result {
 export async function runE2(seed: number = DEFAULT_SEED, ccrDir?: string): Promise<E2Result> {
   const corpus = generateCorpus(seed);
   const byName = new Map(corpus.map((s: Shape) => [s.name, s]));
-  const dir = ccrDir ?? join(mkdtempSync(join(tmpdir(), "ctxroom-e2-")), "ccr");
+  const dir = ccrDir ?? join(mkdtempSync(join(tmpdir(), "tds-e2-")), "ccr");
   const store = new CcrStore({ dir });
   const engine = new Engine(
     resolveEngineConfig({ ccr: { enabled: true, dir } }, {} as NodeJS.ProcessEnv),

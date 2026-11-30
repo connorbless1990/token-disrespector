@@ -9,7 +9,7 @@
  * A run of consecutive units that share the same token count and match an
  * accumulated template at ≥ SIMILARITY of positions collapses into:
  *
- *   [ctxroom:template T1: <TS> INFO [vite] transforming <*> chunk <*> (<*> ms)] (2352 occ)
+ *   [tds:template T1: <TS> INFO [vite] transforming <*> chunk <*> (<*> ms)] (2352 occ)
  *   <variant values of line 1>
  *   <variant values of line 2>
  *   …
@@ -202,7 +202,7 @@ export class TemplateReformatter implements BlockCompressor {
         continue;
       }
       templates++;
-      out.push(`[ctxroom:template T${templates}: ${r.tokens.join(" ")}] (${r.indices.length} occ)`);
+      out.push(`[tds:template T${templates}: ${r.tokens.join(" ")}] (${r.indices.length} occ)`);
       for (const v of r.variants) out.push(v);
     }
 

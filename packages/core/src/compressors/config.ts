@@ -42,7 +42,7 @@ export class ConfigCrusher implements BlockCompressor {
     if (out.length === lines.length) return null;
     const result =
       out.join("\n") +
-      (stripped > 0 ? `\n[ctxroom:${stripped} comment/blank/duplicate line(s) removed]` : "");
+      (stripped > 0 ? `\n[tds:${stripped} comment/blank/duplicate line(s) removed]` : "");
     if (result.length >= text.length) return null;
     return result;
   }

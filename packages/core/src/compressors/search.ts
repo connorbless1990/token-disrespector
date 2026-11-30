@@ -83,7 +83,7 @@ export class SearchCrusher implements BlockCompressor {
 
     const result =
       out.join("\n") +
-      (droppedTotal > 0 ? `\n[ctxroom:kept all matches in ${files.filter((f) => byFile.get(f)!.some((m) => m.referenced)).length || 0} referenced file(s); ${droppedTotal} match line(s) trimmed/dropped]` : "");
+      (droppedTotal > 0 ? `\n[tds:kept all matches in ${files.filter((f) => byFile.get(f)!.some((m) => m.referenced)).length || 0} referenced file(s); ${droppedTotal} match line(s) trimmed/dropped]` : "");
 
     if (result.length >= text.length) return null;
     return result;

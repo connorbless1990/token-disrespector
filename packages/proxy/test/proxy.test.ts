@@ -11,7 +11,7 @@ import { readdir, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { CcrStore, Engine, resolveEngineConfig, type EngineConfig, type EngineMessage } from "@ctxroom/core";
+import { CcrStore, Engine, resolveEngineConfig, type EngineConfig, type EngineMessage } from "@token-disrespector/core";
 import { startProxy, StatsWriter, type RunningProxy } from "../src/index.ts";
 
 const corpus = (name: string): string =>
@@ -83,7 +83,7 @@ interface Harness {
 }
 
 async function makeHarness(config: Partial<EngineConfig> = {}): Promise<Harness> {
-  const home = mkdtempSync(join(tmpdir(), "ctxroom-proxy-"));
+  const home = mkdtempSync(join(tmpdir(), "tds-proxy-"));
   const cfg = resolveEngineConfig({ ccr: { enabled: true, dir: join(home, "cache") }, ...config }, {} as NodeJS.ProcessEnv);
   const engine = new Engine(cfg, { ccr: new CcrStore({ dir: join(home, "cache") }) });
   const stats = new StatsWriter(join(home, "stats"), home);
@@ -160,7 +160,7 @@ test("compresses /chat/completions; upstream sees the replacement, client sees t
     // The mock upstream received a compressed tool result.
     const upstreamBody = JSON.parse(h.upstream.captured[0].rawBody.toString("utf8")) as { messages: EngineMessage[] };
     const got = upstreamBody.messages[3].content as string;
-    assert.ok(got.includes("[ctxroom:compressed"), "upstream must receive the CCR-marked replacement");
+    assert.ok(got.includes("[tds:compressed"), "upstream must receive the CCR-marked replacement");
     assert.ok(got.length < (bigJson.content as string).length, "upstream bytes must be smaller");
     // The small user turn passes through (I4).
     assert.equal(upstreamBody.messages[1].content, smallUser.content);
@@ -282,7 +282,7 @@ test("KV-cache stability through the proxy: client resends originals, upstream g
     await (await client(h.proxy.port, "/chat/completions", { body: JSON.stringify(req1) })).text();
     const upstream1 = JSON.parse(h.upstream.captured[0].rawBody.toString("utf8")) as { messages: EngineMessage[] };
     const forwarded1 = upstream1.messages[3].content as string;
-    assert.ok(forwarded1.includes("[ctxroom:compressed"), "request 1 compresses at birth");
+    assert.ok(forwarded1.includes("[tds:compressed"), "request 1 compresses at birth");
 
     // The client keeps its OWN copy and resends the ORIGINAL big content.
     const req2 = { model: "m", messages: [systemMsg, smallUser, assistantMsg, bigJson, { role: "user", content: "Now the log." }] };
@@ -314,7 +314,7 @@ test("/responses: message items compressed, non-message items untouched", async 
     const input = upstreamBody.input;
     assert.equal(input.length, 3);
     assert.equal(input[0], "short user turn", "small string item untouched");
-    assert.ok((input[1].content as string).includes("[ctxroom:compressed"), "tool message compressed");
+    assert.ok((input[1].content as string).includes("[tds:compressed"), "tool message compressed");
     assert.ok((input[1].content as string).length < corpus("build-log.txt").length);
     assert.deepEqual(input[2], fnCall, "function_call item must be byte-identical");
   } finally {
@@ -325,7 +325,7 @@ test("/responses: message items compressed, non-message items untouched", async 
 test("upstream failure surfaces as 502 JSON, never a crash", async () => {
   const upstream = await startMockUpstream();
   await upstream.close(); // kill the upstream before starting the proxy
-  const home = mkdtempSync(join(tmpdir(), "ctxroom-proxy-502-"));
+  const home = mkdtempSync(join(tmpdir(), "tds-proxy-502-"));
   const cfg = resolveEngineConfig({ ccr: { enabled: true, dir: join(home, "cache") } }, {} as NodeJS.ProcessEnv);
   const engine = new Engine(cfg, { ccr: new CcrStore({ dir: join(home, "cache") }) });
   const stats = new StatsWriter(join(home, "stats"), home);
@@ -411,9 +411,9 @@ test("two concurrent sessions stay isolated (I2 per session, no cross-session bl
     assert.equal(fwdA2, fwdA1, "session A prefix must be byte-stable");
     assert.equal(fwdB2, fwdB1, "session B prefix must be byte-stable");
     // Both compressed, and the sessions' CCR markers are distinct.
-    assert.ok(fwdA1.includes("[ctxroom:compressed"));
-    assert.ok(fwdB1.includes("[ctxroom:compressed"));
-    const hashOf = (s: string) => (/\[ctxroom:compressed ([0-9a-f]{12})/.exec(s) ?? [])[1];
+    assert.ok(fwdA1.includes("[tds:compressed"));
+    assert.ok(fwdB1.includes("[tds:compressed"));
+    const hashOf = (s: string) => (/\[tds:compressed ([0-9a-f]{12})/.exec(s) ?? [])[1];
     assert.notEqual(hashOf(fwdA1), hashOf(fwdB1), "distinct originals ⇒ distinct hashes");
     // No cross-session bleed: B's forwarded body never contains A's marker.
     assert.ok(!b2!.raw.includes(hashOf(fwdA1) ?? "\u0000-nope"));
@@ -424,7 +424,7 @@ test("two concurrent sessions stay isolated (I2 per session, no cross-session bl
 
 /** A 200 MiB body must stream through unbuffered — never a 502 (I5). */
 test("200 MiB body streams through byte-identical (oversized bypass)", { timeout: 120_000 }, async () => {
-  const home = mkdtempSync(join(tmpdir(), "ctxroom-proxy-big-"));
+  const home = mkdtempSync(join(tmpdir(), "tds-proxy-big-"));
   // Draining upstream: hashes the stream instead of buffering it.
   const { createHash } = await import("node:crypto");
   const captured: { bytes: number; hash: string; status: number }[] = [];

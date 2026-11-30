@@ -1,5 +1,5 @@
 {
-  "name": "@ctxroom/proxy",
+  "name": "@token-disrespector/proxy",
   "version": "1.0.0",
   "description": "Loopback compression proxy: transparent reverse proxy to the Copilot API with live-zone context compression.",
   "license": "MIT",
@@ -26,22 +26,29 @@
     "proxy"
   ],
   "type": "module",
-  "main": "src/index.ts",
+  "main": "dist/index.js",
   "exports": {
-    ".": "./src/index.ts"
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
   },
   "dependencies": {
-    "@ctxroom/core": "1.0.0"
+    "@token-disrespector/core": "1.0.0"
   },
   "engines": {
-    "node": ">=23.6"
+    "node": ">=20"
   },
   "publishConfig": {
     "access": "public"
   },
   "files": [
-    "src/**/*.ts",
+    "dist",
     "README.md",
     "LICENSE"
-  ]
+  ],
+  "types": "dist/index.d.ts",
+  "scripts": {
+    "prepublishOnly": "npm --prefix ../.. run build"
+  }
 }

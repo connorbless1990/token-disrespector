@@ -1,7 +1,7 @@
 /**
  * Local, append-only request statistics. Zero telemetry by design: every
- * byte stays on this machine, in JSONL under the ctxroom home dir
- * (`<home>/stats/YYYY-MM-DD.jsonl`, home = $CTXROOM_HOME or ~/.ctxroom).
+ * byte stays on this machine, in JSONL under the tds home dir
+ * (`<home>/stats/YYYY-MM-DD.jsonl`, home = $TDS_HOME or ~/.ctxroom).
  */
 import { appendFile, mkdir, readFile, readdir } from "node:fs/promises";
 import os from "node:os";
@@ -59,7 +59,7 @@ export class StatsWriter {
   readonly dir: string;
 
   constructor(dir?: string, home?: string) {
-    const base = home ?? process.env.CTXROOM_HOME ?? path.join(os.homedir(), ".ctxroom");
+    const base = home ?? process.env.TDS_HOME ?? path.join(os.homedir(), ".ctxroom");
     this.dir = dir ? path.resolve(dir) : path.join(base, "stats");
   }
 
@@ -101,7 +101,7 @@ export class StatsWriter {
     return out;
   }
 
-  /** Aggregate for `ctxroom stats`: per-day / per-model / per-project totals. */
+  /** Aggregate for `tds stats`: per-day / per-model / per-project totals. */
   async summary(days = 7): Promise<StatsSummary> {
     const all = await this.readAll(days);
     const byDay = new Map<string, StatsAgg>();

@@ -264,7 +264,7 @@ export function detectLinePrefixes(text: string): WrapperSpec | null {
     path: dominant,
     numbered,
     lineCount: lines.length,
-    note: `[ctxroom:stripped ${numbered ? "path:line:" : "path:"} prefixes (${lines.length} lines in the original); original is retrievable]`,
+    note: `[tds:stripped ${numbered ? "path:line:" : "path:"} prefixes (${lines.length} lines in the original); original is retrievable]`,
     inner,
   };
 }

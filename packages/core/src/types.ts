@@ -1,5 +1,5 @@
 /**
- * Shared vocabulary for the ctxroom compression engine.
+ * Shared vocabulary for the tds compression engine.
  *
  * The wire vocabulary is deliberately OpenAI-compatible (what the Copilot API
  * speaks): messages with string or part-array content. Normalization of other
@@ -126,7 +126,7 @@ export interface CompressResult {
 export interface CcrConfig {
   /** Master switch. Lossy compression is disabled entirely when off (invariant I8-safe). */
   enabled: boolean;
-  /** Store root; defaults to `<home>/cache` (home = $CTXROOM_HOME or ~/.ctxroom). */
+  /** Store root; defaults to `<home>/cache` (home = $TDS_HOME or ~/.ctxroom). */
   dir?: string;
   /** Time-to-live for unreferenced originals. Default 7 days. */
   ttlMs?: number;

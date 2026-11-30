@@ -39,14 +39,14 @@ export class TextCompressor implements BlockCompressor {
     let run = 0;
     paras.forEach((p, i) => {
       if (keep[i]) {
-        if (run > 0) out.push(`[ctxroom:${run} paragraph(s) omitted]`);
+        if (run > 0) out.push(`[tds:${run} paragraph(s) omitted]`);
         run = 0;
         out.push(p);
       } else {
         run++;
       }
     });
-    if (run > 0) out.push(`[ctxroom:${run} paragraph(s) omitted]`);
+    if (run > 0) out.push(`[tds:${run} paragraph(s) omitted]`);
 
     const result = out.join("\n\n");
     if (result.length >= text.length) return null;
@@ -95,7 +95,7 @@ export class TextCompressor implements BlockCompressor {
       };
       const content = body.choices?.[0]?.message?.content?.trim();
       if (!content) return null;
-      return `## Compressed summary (original ${Math.round(text.length / 4)} tok)\n${content}\n[ctxroom:llm-summarized · retrieve original with ctxroom_retrieve]`;
+      return `## Compressed summary (original ${Math.round(text.length / 4)} tok)\n${content}\n[tds:llm-summarized · retrieve original with tds_retrieve]`;
     } catch {
       return null;
     }

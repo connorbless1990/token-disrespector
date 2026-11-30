@@ -1,22 +1,22 @@
 /**
  * E8 — live end-to-end through the DeepSeek Harness (DSH):
  *
- *   seeded repo ─▶ dsh --profile headless ─▶ ctxroom proxy ─▶ local model
- *                   └ mcp-client (serverName ctxroom) exposes ctxroom_retrieve
+ *   seeded repo ─▶ dsh --profile headless ─▶ tds proxy ─▶ local model
+ *                   └ mcp-client (serverName tds) exposes tds_retrieve
  *
  * Same production shape as E4 (copilot) with DSH as the client. Proves, in one
  * real session: (a) a stats row with ccrStored ≥ 1 and tokensSaved > 0;
- * (b) ≥ 1 CCR entry under the ctxroom home; (c) the model calling
- * ctxroom_retrieve and receiving byte-exact windows of the compressed original;
+ * (b) ≥ 1 CCR entry under the tds home; (c) the model calling
+ * tds_retrieve and receiving byte-exact windows of the compressed original;
  * (d) a final answer referencing the seeded VORTEX-7001 burst.
  *
- * Gated: runs only with --live / CTXROOM_LIVE_EVAL=1. Knobs (all CTXROOM_LIVE_*):
- *   CTXROOM_LIVE_MODEL_URL   default http://localhost:8000   (endpoint root, NO /v1)
- *   CTXROOM_LIVE_PROXY       default http://127.0.0.1:8788
- *   CTXROOM_LIVE_DSH         default: `dsh` resolved on PATH
- *   CTXROOM_LIVE_TIMEOUT_MS  default 1800000 (1800000 — a shared/remote 27B
+ * Gated: runs only with --live / TDS_LIVE_EVAL=1. Knobs (all TDS_LIVE_*):
+ *   TDS_LIVE_MODEL_URL   default http://localhost:8000   (endpoint root, NO /v1)
+ *   TDS_LIVE_PROXY       default http://127.0.0.1:8788
+ *   TDS_LIVE_DSH         default: `dsh` resolved on PATH
+ *   TDS_LIVE_TIMEOUT_MS  default 1800000 (1800000 — a shared/remote 27B
  *      can take 100+ s per step under load; 900 s measured too tight)
- *   CTXROOM_HOME             default ~/.ctxroom (the stats/CCR home under test)
+ *   TDS_HOME             default ~/.ctxroom (the stats/CCR home under test)
  *
  * Never a silent failure: every precondition is checked and reported.
  */
@@ -26,7 +26,7 @@ import { readFile } from "node:fs/promises";
 import { zstdDecompressSync } from "node:zlib";
 import os from "node:os";
 import { join } from "node:path";
-import { CcrStore } from "@ctxroom/core";
+import { CcrStore } from "@token-disrespector/core";
 import { seedRepo } from "./e4.ts";
 
 export interface E8Result {
@@ -158,10 +158,10 @@ function resultText(e: Record<string, unknown>): string {
 }
 
 export async function runE8(): Promise<E8Result> {
-  const modelUrl = (process.env.CTXROOM_LIVE_MODEL_URL ?? "http://localhost:8000").replace(/\/$/, "");
-  const proxyUrl = (process.env.CTXROOM_LIVE_PROXY ?? "http://127.0.0.1:8788").replace(/\/$/, "");
-  const home = process.env.CTXROOM_HOME ?? join(os.homedir(), ".ctxroom");
-  const dshBin = process.env.CTXROOM_LIVE_DSH ?? "dsh";
+  const modelUrl = (process.env.TDS_LIVE_MODEL_URL ?? "http://localhost:8000").replace(/\/$/, "");
+  const proxyUrl = (process.env.TDS_LIVE_PROXY ?? "http://127.0.0.1:8788").replace(/\/$/, "");
+  const home = process.env.TDS_HOME ?? join(os.homedir(), ".ctxroom");
+  const dshBin = process.env.TDS_LIVE_DSH ?? "dsh";
 
   const pre: string[] = [];
   try {
@@ -187,11 +187,11 @@ export async function runE8(): Promise<E8Result> {
     return { pass: false, text: `E8 preconditions failed:\n  - ${pre.join("\n  - ")}`, detail: { reason: "preconditions" } };
   }
 
-  const work = mkdtempSync(join(os.tmpdir(), "ctxroom-e8-"));
-  const repo = mkdtempSync(join(os.tmpdir(), "ctxroom-e8-repo-"));
+  const work = mkdtempSync(join(os.tmpdir(), "tds-e8-"));
+  const repo = mkdtempSync(join(os.tmpdir(), "tds-e8-repo-"));
   seedRepo(repo);
 
-  // The mcp-client overlay: how DSH reaches the ctxroom MCP server.
+  // The mcp-client overlay: how DSH reaches the tds MCP server.
   // The tds MCP entry is resolved relative to this package (fixed repo layout).
   const mcpEntry = join(import.meta.dirname, "..", "..", "mcp", "src", "index.ts");
   const overlay = join(work, "tds-overlay.yml");
@@ -199,15 +199,15 @@ export async function runE8(): Promise<E8Result> {
     overlay,
     [
       "- insert:",
-      "    - id: mcp-ctxroom",
+      "    - id: mcp-tds",
       "      name: '@deepseek-ai/dsh-mcp-client'",
       "      config:",
-      "        serverName: ctxroom",
+      "        serverName: tds",
       "        transport: stdio",
       "        command: node",
       `        args: ["${mcpEntry}"]`,
       "        env:",
-      `          CTXROOM_HOME: ${home}`,
+      `          TDS_HOME: ${home}`,
       "",
     ].join("\n"),
   );
@@ -217,8 +217,8 @@ export async function runE8(): Promise<E8Result> {
     "1. What distinct error burst appears at the TOP of the log? Name the exact error code.",
     "2. What is the exact text of the LAST line of the file?",
     "3. How many lines of the file are INFO lines?",
-    "If any part of a file or tool output appears as a [ctxroom:compressed <handle>] marker,",
-    "call the ctxroom_retrieve tool with that 12-hex handle to fetch the exact original",
+    "If any part of a file or tool output appears as a [tds:compressed <handle>] marker,",
+    "call the tds_retrieve tool with that 12-hex handle to fetch the exact original",
     "before answering questions about content you have not seen verbatim.",
   ].join("\n");
 
@@ -230,13 +230,13 @@ export async function runE8(): Promise<E8Result> {
   await new Promise<void>((resolve) => {
     const child: ChildProcess = spawn(dshBin, ["--profile", "headless", "--patch", overlay, task], {
       cwd: repo,
-      env: { ...process.env, DSH_TELEMETRY_DISABLED: "1", CTXROOM_HOME: home },
+      env: { ...process.env, DSH_TELEMETRY_DISABLED: "1", TDS_HOME: home },
       stdio: ["ignore", "pipe", "pipe"],
     });
     const timer = setTimeout(() => {
       timedOut = true;
       child.kill("SIGKILL");
-    }, Number(process.env.CTXROOM_LIVE_TIMEOUT_MS ?? 1_800_000));
+    }, Number(process.env.TDS_LIVE_TIMEOUT_MS ?? 1_800_000));
     child.stdout!.on("data", (c: Buffer) => (stdout += c.toString("utf8")));
     child.stderr!.on("data", (c: Buffer) => (stderr += c.toString("utf8")));
     child.on("error", () => resolve());
@@ -263,7 +263,7 @@ export async function runE8(): Promise<E8Result> {
     if (events) {
       const isRetrieve = (e: Record<string, unknown>) =>
         e.type === "tool/call" || e.type === "tool/result"
-          ? JSON.stringify(e.data ?? {}).includes("ctxroom_retrieve")
+          ? JSON.stringify(e.data ?? {}).includes("tds_retrieve")
           : false;
       const retrieveCalls = events.filter((e) => e.type === "tool/call" && isRetrieve(e)).length;
       const retrieveResults = events.filter((e) => e.type === "tool/result" && isRetrieve(e));
@@ -272,7 +272,7 @@ export async function runE8(): Promise<E8Result> {
         .map(resultText)
         .filter((t) => t.length > 0);
       if (retrieveCalls === 0 && retrieveResults.length === 0) {
-        failures.push(`model never called ctxroom_retrieve (${events.length} events in session)`);
+        failures.push(`model never called tds_retrieve (${events.length} events in session)`);
       }
       // I9 byte-exact: every retrieved window must be an exact substring of a
       // compressed original (the session-logged read result the engine stored).
@@ -282,11 +282,11 @@ export async function runE8(): Promise<E8Result> {
         if (t.length === 0) continue;
         checked++;
         if (!originals.some((o) => o.includes(t))) {
-          failures.push(`ctxroom_retrieve result is NOT byte-exact vs the stored original (first 160 chars: ${t.slice(0, 160).replace(/\n/g, "⏎")})`);
+          failures.push(`tds_retrieve result is NOT byte-exact vs the stored original (first 160 chars: ${t.slice(0, 160).replace(/\n/g, "⏎")})`);
           break;
         }
       }
-      if (retrieveResults.length > 0 && checked === 0) failures.push("ctxroom_retrieve results carried no text");
+      if (retrieveResults.length > 0 && checked === 0) failures.push("tds_retrieve results carried no text");
     }
   } else {
     failures.push("cannot verify retrieve round-trip without the session file");

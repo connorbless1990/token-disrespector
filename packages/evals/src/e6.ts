@@ -12,7 +12,7 @@
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Engine, messageText, resolveEngineConfig, type EngineMessage } from "@ctxroom/core";
+import { Engine, messageText, resolveEngineConfig, type EngineMessage } from "@token-disrespector/core";
 import { generateCorpus, DEFAULT_SEED, type Shape } from "./corpus.ts";
 import { writeReport, type EvalReport } from "./report.ts";
 
@@ -64,7 +64,7 @@ export async function runE6(blockCount: number = 60, ccrDir?: string): Promise<E
     byName.get("lines-numbered")!,
   ].map((s) => scaleTo(s, BLOCK_KB));
 
-  const dir = ccrDir ?? join(mkdtempSync(join(tmpdir(), "ctxroom-e6-")), "ccr");
+  const dir = ccrDir ?? join(mkdtempSync(join(tmpdir(), "tds-e6-")), "ccr");
   const times: number[] = [];
   const per = Math.max(1, Math.floor(blockCount / families.length));
 

@@ -35,7 +35,7 @@ test("json: ≥90% on the API-results fixture; structure + error rows survive", 
   const out = c.compress(inText, NO_CTX);
   assert.ok(out, "must compress");
   assert.ok(ratio(inText, out) >= 0.9, `ratio ${ratio(inText, out).toFixed(3)}`);
-  const parsed = JSON.parse(out!.split("\n[ctxroom:")[0]);
+  const parsed = JSON.parse(out!.split("\n[tds:")[0]);
   assert.ok(Array.isArray(parsed.results));
   // error rows must survive (they are the signal)
   assert.ok(JSON.stringify(parsed.results).includes("charge declined"));
@@ -108,7 +108,7 @@ test("diff: ≥40%; whole files keep every hunk + change line, reduced files kee
       );
     } else {
       // reduced: header + change tally survive
-      assert.ok(outLines.some((l) => l.includes("[ctxroom:") && /changed line/.test(l)), `${name}: tally`);
+      assert.ok(outLines.some((l) => l.includes("[tds:") && /changed line/.test(l)), `${name}: tally`);
     }
   }
 });
@@ -142,7 +142,7 @@ test("tabular: ≥70%; all data values survive in the JSON form", () => {
   const out = c.compress(inText, NO_CTX);
   assert.ok(out, "must compress");
   assert.ok(ratio(inText, out) >= 0.7, `ratio ${ratio(inText, out).toFixed(3)}`);
-  const parsed = JSON.parse(out!.split("\n[ctxroom:")[0]);
+  const parsed = JSON.parse(out!.split("\n[tds:")[0]);
   // Statistical row dropping is the documented SmartCrusher bridge behavior:
   // boundary rows always survive, distinct data rows may be sampled down.
   // The fixture's numeric columns are uniform distributions, so the 2σ outlier

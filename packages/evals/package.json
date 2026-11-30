@@ -1,9 +1,9 @@
 {
-  "name": "@ctxroom/evals",
+  "name": "@token-disrespector/evals",
   "version": "1.0.0",
   "private": true,
   "type": "module",
-  "description": "Deterministic evaluation harness for ctxroom (zero runtime dependencies).",
+  "description": "Deterministic evaluation harness for tds (zero runtime dependencies).",
   "license": "MIT",
   "author": "Akshay Singh",
   "repository": {

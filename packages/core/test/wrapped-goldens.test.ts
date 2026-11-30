@@ -20,7 +20,7 @@ import { Engine, resolveEngineConfig, CcrStore, type EngineMessage } from "../sr
 
 let dir: string;
 before(() => {
-  dir = mkdtempSync(join(tmpdir(), "ctxroom-goldens-"));
+  dir = mkdtempSync(join(tmpdir(), "tds-goldens-"));
 });
 after(() => rmSync(dir, { recursive: true, force: true }));
 
@@ -60,8 +60,8 @@ const PRETTY_LINES = PRETTY.split("\n");
 
 function markerOf(msg: EngineMessage): string {
   const c = msg.content as string;
-  const m = c.match(/\[ctxroom:compressed [0-9a-f]{12}/);
-  assert.ok(m, "expected a ctxroom marker in the output");
+  const m = c.match(/\[tds:compressed [0-9a-f]{12}/);
+  assert.ok(m, "expected a tds marker in the output");
   return m[0]!;
 }
 
@@ -88,10 +88,10 @@ test("A1: path header + indented JSON (the real copilot wound) is compressed, he
   assert.ok(out.startsWith("/var/folders/xy/copilot/big-api-dump.json\n"), "header preserved");
   assert.ok(out.length < text.length, "no growth");
   const lastLine = out.split("\n").pop()!;
-  assert.ok(lastLine.startsWith("[ctxroom:compressed"), "marker on the final line");
+  assert.ok(lastLine.startsWith("[tds:compressed"), "marker on the final line");
 
   const ccr = new CcrStore({ dir: join(dir, "ccr") });
-  const hash = out.match(/\[ctxroom:compressed ([0-9a-f]{12})/)?.[1];
+  const hash = out.match(/\[tds:compressed ([0-9a-f]{12})/)?.[1];
   assert.ok(hash);
   const got = await ccr.retrieve(hash!);
   assert.ok(got, "hash resolves");
@@ -107,7 +107,7 @@ test("A1: partial read with (lines N-M) annotation", async () => {
   const out = res.messages[res.messages.length - 1].content as string;
   assert.ok(out.startsWith("/tmp/proj/dump.json (lines 1-300)\n"), "annotated header preserved");
   assert.ok(out.length < text.length, "compressed (not passthrough)");
-  assert.ok(out.includes("[ctxroom:compressed"), "marker");
+  assert.ok(out.includes("[tds:compressed"), "marker");
 });
 
 test("A1: truncation notice is preserved around the compressed body", async () => {
@@ -120,8 +120,8 @@ test("A1: truncation notice is preserved around the compressed body", async () =
   assert.ok(out.includes(notice), "notice survives verbatim");
   assert.ok(out.length < text.length, "compressed");
   // Layout: notice stays in its original position; the marker is the final line.
-  assert.ok(out.split("\n").pop()!.startsWith("[ctxroom:compressed"), "marker last");
-  assert.ok(out.indexOf(notice) < out.indexOf("[ctxroom:compressed"), "notice before marker");
+  assert.ok(out.split("\n").pop()!.startsWith("[tds:compressed"), "marker last");
+  assert.ok(out.indexOf(notice) < out.indexOf("[tds:compressed"), "notice before marker");
 });
 
 test("A2: MIDDLE chunk of a larger indented JSON document (700 lines) is fragmented", async () => {
@@ -130,8 +130,8 @@ test("A2: MIDDLE chunk of a larger indented JSON document (700 lines) is fragmen
   const text = PRETTY_LINES.slice(20, 720).join("\n");
   const res = await eng.compress([...base, tool("a", text)]);
   const out = res.messages[res.messages.length - 1].content as string;
-  assert.ok(out.includes("ctxroom:fragment"), "fragment note present");
-  assert.ok(out.includes("[ctxroom:compressed"), "marker");
+  assert.ok(out.includes("tds:fragment"), "fragment note present");
+  assert.ok(out.includes("[tds:compressed"), "marker");
   assert.ok(out.length < text.length * 0.85, `meaningfully shrunk (${text.length} → ${out.length})`);
   // The model can still count the total: the note is quantified.
   assert.match(out, /kept \d+ of \d+ row/);
@@ -144,7 +144,7 @@ test("A2: FIRST chunk of an indented JSON (whole, truncated at window edge)", as
   const out = res.messages[res.messages.length - 1].content as string;
   assert.ok(out.length < text.length * 0.9, `shrunk (${text.length} → ${out.length})`);
   assert.ok(out.includes("[Output truncated… 300 of 3605 lines]"), "notice preserved");
-  assert.ok(out.split("\n").pop()!.startsWith("[ctxroom:compressed"), "marker last");
+  assert.ok(out.split("\n").pop()!.startsWith("[tds:compressed"), "marker last");
 });
 
 test("A2: minified single-line JSON with a path header (200KB-class)", async () => {
@@ -156,7 +156,7 @@ test("A2: minified single-line JSON with a path header (200KB-class)", async () 
   const out = res.messages[res.messages.length - 1].content as string;
   assert.ok(out.startsWith("/tmp/proj/minified.json\n"), "header preserved");
   assert.ok(out.length < text.length * 0.5, `shrunk (${text.length} → ${out.length})`);
-  assert.ok(out.includes("[ctxroom:compressed"), "marker");
+  assert.ok(out.includes("[tds:compressed"), "marker");
 });
 
 test("A1: per-line path:line: prefixes (cat -n form) — header kept, I9 exact", async () => {
@@ -165,8 +165,8 @@ test("A1: per-line path:line: prefixes (cat -n form) — header kept, I9 exact",
   const res = await eng.compress([...base, tool("a", text)]);
   const out = res.messages[res.messages.length - 1].content as string;
   assert.ok(out.startsWith("/tmp/proj/data.json\n"), "header line preserved");
-  assert.ok(out.includes("[ctxroom:stripped path:line: prefixes"), "honest note");
-  const hash = out.match(/\[ctxroom:compressed ([0-9a-f]{12})/)?.[1];
+  assert.ok(out.includes("[tds:stripped path:line: prefixes"), "honest note");
+  const hash = out.match(/\[tds:compressed ([0-9a-f]{12})/)?.[1];
   assert.ok(hash, "marker");
   const ccr = new CcrStore({ dir: join(dir, "ccr") });
   const got = await ccr.retrieve(hash!);
@@ -186,13 +186,13 @@ test("no misfire: a log file whose LAST line mentions truncation is not reshaped
   // The log shape compresses (template/RLE) — but the block is never
   // mis-identified as a wrapped document (no header/notice artifacts).
   assert.ok(!out.startsWith("\n"), "no invented header");
-  assert.ok(out.includes("[ctxroom:compressed") || out.length === text.length, "compressed or honest passthrough");
+  assert.ok(out.includes("[tds:compressed") || out.length === text.length, "compressed or honest passthrough");
 });
 
 test("no misfire: a code file that MENTIONS paths and truncation in comments", async () => {
   const eng = makeEngine();
   const text =
-    "// reads /tmp/ctxroom/f.json and logs: output truncated, saved to /tmp/x.txt\n" +
+    "// reads /tmp/tds/f.json and logs: output truncated, saved to /tmp/x.txt\n" +
     Array.from(
       { length: 80 },
       (_, i) =>
@@ -213,7 +213,7 @@ test("I2: resubmitting the original (frozen prefix) forwards byte-identical byte
   assert.equal(out2, out1, "second request forwards the stored send form byte-identically");
 });
 
-test("idempotence: a block that already carries a ctxroom marker is never re-compressed", async () => {
+test("idempotence: a block that already carries a tds marker is never re-compressed", async () => {
   const eng = makeEngine();
   const text = `/tmp/proj/dump.json\n${PRETTY}`;
   const first = await eng.compress([...base, tool("a", text)]);
@@ -221,5 +221,5 @@ test("idempotence: a block that already carries a ctxroom marker is never re-com
   const again = await eng.compress([...base, tool("a", marked)]);
   const out = again.messages[again.messages.length - 1].content as string;
   assert.equal(out, marked, "second pass is a no-op");
-  assert.equal((out.match(/\[ctxroom:compressed/g) ?? []).length, 1, "exactly one marker");
+  assert.equal((out.match(/\[tds:compressed/g) ?? []).length, 1, "exactly one marker");
 });

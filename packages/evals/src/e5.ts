@@ -16,7 +16,7 @@
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Engine, messageText, resolveEngineConfig, type EngineMessage } from "@ctxroom/core";
+import { Engine, messageText, resolveEngineConfig, type EngineMessage } from "@token-disrespector/core";
 import { mulberry32 } from "./rng.ts";
 import { writeReport, pct, type EvalReport } from "./report.ts";
 
@@ -46,8 +46,8 @@ function junk(rng: Rng, kind: number): string {
       return JSON.stringify({ a: 1, b: [1, 2, 3], c: { d: "s" } }, null, 2).slice(0, Math.floor(rng() * 400));
     case 6: // regex-hostile soup
       return Array.from({ length: Math.floor(rng() * 4000) }, () => pick(rng, ["(?", ")*", "[a-z]{99}", "\\.+$", "/\\/**/", "**", "a{1,999999}"])).join(" ");
-    case 7: // repeated ctxroom markers (already-compressed guard)
-      return Array.from({ length: Math.floor(rng() * 500) }, (_, i) => `[ctxroom:compressed ${i.toString(16).padStart(12, "0")} · 9 → 1]`).join("\n");
+    case 7: // repeated tds markers (already-compressed guard)
+      return Array.from({ length: Math.floor(rng() * 500) }, (_, i) => `[tds:compressed ${i.toString(16).padStart(12, "0")} · 9 → 1]`).join("\n");
     case 8: // tab/space line-prefix junk
       return Array.from({ length: Math.floor(rng() * 400) }, () => "  ".repeat(Math.floor(rng() * 5)) + GIBBERISH[Math.floor(rng() * GIBBERISH.length)]).join("\n");
     default: // mixed unicode prose
@@ -65,7 +65,7 @@ export interface E5Result {
 
 export async function runE5(count: number = E5_BLOCK_COUNT, ccrDir?: string): Promise<E5Result> {
   const rng = mulberry32(20260925);
-  const dir = ccrDir ?? join(mkdtempSync(join(tmpdir(), "ctxroom-e5-")), "ccr");
+  const dir = ccrDir ?? join(mkdtempSync(join(tmpdir(), "tds-e5-")), "ccr");
 
   const failures = { i3: 0, i5: 0, deterministic: 0, i10: 0 };
   let ok = 0;

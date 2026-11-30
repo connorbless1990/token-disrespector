@@ -12,7 +12,7 @@ import os from "node:os";
 import path from "node:path";
 
 /** Marker prefix embedded in compressed output. */
-export const CCR_MARKER = "[ctxroom:";
+export const CCR_MARKER = "[tds:";
 
 export interface CcrOptions {
   /** Store root. Defaults to `<home>/cache`. */
@@ -63,7 +63,7 @@ export class CcrStore {
   private coldScanDone = false;
 
   constructor(options: CcrOptions = {}) {
-    const home = options.home ?? process.env.CTXROOM_HOME ?? path.join(os.homedir(), ".ctxroom");
+    const home = options.home ?? process.env.TDS_HOME ?? path.join(os.homedir(), ".ctxroom");
     this.dir = options.dir ? path.resolve(options.dir) : path.join(home, "cache");
     this.ttlMs = options.ttlMs ?? 7 * 24 * 60 * 60 * 1000;
     this.maxEntryBytes = options.maxEntryBytes ?? 20 * 1024 * 1024;
@@ -165,7 +165,7 @@ export class CcrStore {
     return removed;
   }
 
-  /** Store statistics (for /health and ctxroom_stats). */
+  /** Store statistics (for /health and tds_stats). */
   async stats(): Promise<{ entries: number; bytes: number }> {
     const entries = await this.allEntries();
     this.knownCount = entries.length;
@@ -247,5 +247,5 @@ export function pathExists(p: string): Promise<boolean> {
  * `hash12` is the short CCR hash; sizes are estimated tokens.
  */
 export function renderMarker(hash12: string, tokensBefore: number, tokensAfter: number): string {
-  return `${CCR_MARKER}compressed ${hash12} · ${tokensBefore}→${tokensAfter} tok · retrieve with ctxroom_retrieve("${hash12}") ]`;
+  return `${CCR_MARKER}compressed ${hash12} · ${tokensBefore}→${tokensAfter} tok · retrieve with tds_retrieve("${hash12}") ]`;
 }

@@ -13,7 +13,7 @@ import os from "node:os";
 import path from "node:path";
 import process from "node:process";
 import { createServer } from "node:http";
-import { resolveUpstreamBase } from "@ctxroom/proxy";
+import { resolveUpstreamBase } from "@token-disrespector/proxy";
 import { classifyBuild, copilotVersion, defaultMcpConfigPath, findCopilot, resolveCopilotRealPath, scanBundle, type BundleScanResult, type LaneMode } from "./copilot.ts";
 import { dshDoctorItems, dshHomeDir } from "./dsh.ts";
 
@@ -36,7 +36,7 @@ export interface DoctorOptions {
   home?: string;
   /** Injected copilot path (null = not found; undefined = search for it). */
   copilotPath?: string | null;
-  /** Forced lane (--lane / CTXROOM_COPILOT_LANE). */
+  /** Forced lane (--lane / TDS_COPILOT_LANE). */
   lane?: LaneMode;
   /** Injected bundle scan result (undefined = run a real scan). */
   scan?: BundleScanResult | null;
@@ -52,19 +52,20 @@ export interface DoctorOptions {
 
 export async function runDoctor(opts: DoctorOptions = {}): Promise<DoctorReport> {
   const env = opts.env ?? process.env;
-  const home = opts.home ?? env.CTXROOM_HOME ?? path.join(os.homedir(), ".ctxroom");
+  const home = opts.home ?? env.TDS_HOME ?? path.join(os.homedir(), ".ctxroom");
   const port = opts.port ?? 8788;
   const items: DoctorItem[] = [];
 
-  // 1. Node version ≥ 23.6 (type stripping).
-  const [major, minor] = process.versions.node.split(".").map(Number);
+  // 1. Node version ≥ 20. Published packages ship compiled JS, so type
+  // stripping is only a development requirement, not a runtime one.
+  const major = Number(process.versions.node.split(".")[0]);
   items.push({
-    ok: major > 23 || (major === 23 && minor >= 6),
-    label: "node >= 23.6 (type stripping)",
+    ok: major >= 20,
+    label: "node >= 20",
     detail: `found v${process.versions.node}`,
   });
 
-  // 2. Copilot CLI (--copilot / CTXROOM_COPILOT_PATH override the search).
+  // 2. Copilot CLI (--copilot / TDS_COPILOT_PATH override the search).
   const copilotPath = opts.copilotPath === undefined ? findCopilot({ home }) : opts.copilotPath;
   const realPath = copilotPath ? resolveCopilotRealPath(copilotPath) : null;
   const buildKind = realPath ? classifyBuild(realPath) : null;
@@ -137,7 +138,7 @@ export async function runDoctor(opts: DoctorOptions = {}): Promise<DoctorReport>
   items.push({
     ok: ccrOk,
     label: "CCR cache dir writable",
-    detail: ccrOk ? path.join(home, "cache") : `${path.join(home, "cache")} (set CTXROOM_HOME to override)`,
+    detail: ccrOk ? path.join(home, "cache") : `${path.join(home, "cache")} (set TDS_HOME to override)`,
   });
 
   // 7. Upstream base (informational — always ok).

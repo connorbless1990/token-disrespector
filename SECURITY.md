@@ -25,9 +25,9 @@ a model server. The following are the interesting surfaces:
   assumes anything running on the same machine can reach it
 - **The CCR store** (`~/.ctxroom`) — originals of every compressed block are
   written to disk. Anything that leaks or over-exposes that content matters
-- **The `ctxroom_retrieve` MCP tool** — a model-controlled lookup by handle.
+- **The `tds_retrieve` MCP tool** — a model-controlled lookup by handle.
   Path traversal, handle forgery, or arbitrary file read here is critical
-- **Marker injection** — content that manipulates the `[ctxroom: ...]` markers
+- **Marker injection** — content that manipulates the `[tds: ...]` markers
 - **Upstream forwarding** — header or credential handling on the way to the
   model server
 - **TTL handling** — data that outlives its intended retention window

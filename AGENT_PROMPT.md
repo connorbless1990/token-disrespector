@@ -11,17 +11,17 @@ need any other context.
 
 ## 1. The project
 
-**ctxroom** — local-first context compression for AI coding agents. It
+**tds** — local-first context compression for AI coding agents. It
 sits between an agent CLI (today: the GitHub Copilot CLI) and the model,
 compresses big text blocks in the agent's *requests*, stores each
 original on local disk (CCR, content-addressed), leaves a
-`[ctxroom:compressed <12-hex-handle> · …]` marker in the block, and
+`[tds:compressed <12-hex-handle> · …]` marker in the block, and
 re-forwards byte-identical replacements so the model server's
 byte-prefix KV cache never breaks. A small MCP stdio server gives the
-model a `ctxroom_retrieve <handle>` tool to fetch originals back.
+model a `tds_retrieve <handle>` tool to fetch originals back.
 
 ```
-repo root:   /Users/akshaysingh/Dev/Deepseek        (the whole repo IS ctxroom)
+repo root:   /Users/akshaysingh/Dev/Deepseek        (the whole repo IS tds)
 Node:        >= 23.6 (type stripping; code is erasable TypeScript, .ts imports)
 runtime:     ZERO dependencies (node built-ins only) — this includes tests (use node:test)
 network:     loopback-only (127.0.0.1); zero telemetry; nothing leaves the machine
@@ -31,8 +31,8 @@ network:     loopback-only (127.0.0.1); zero telemetry; nothing leaves the machi
 |---|---|
 | `packages/core` | the engine: 9 compressors + `ContentRouter` (`src/compressors/index.ts`), the engine loop (`src/compress.ts`), CCR store (`src/ccr.ts`), token/word estimates (`src/estimate.ts`), config (`src/config.ts`) |
 | `packages/proxy` | loopback HTTP proxy: route matching (`src/normalize.ts` → `compressibleRoute`), request pipeline + stats JSONL (`src/server.ts`), upstream (`src/upstream.ts`) |
-| `packages/mcp` | hand-rolled MCP stdio server: `ctxroom_retrieve`, `ctxroom_stats` |
-| `packages/cli` | the `ctxroom` binary (`src/index.ts`), copilot integration (`src/copilot.ts`: findCopilot, classifyBuild, scanBundle, env matrix, MCP config merge), `src/doctor.ts` |
+| `packages/mcp` | hand-rolled MCP stdio server: `tds_retrieve`, `tds_stats` |
+| `packages/cli` | the `tds` binary (`src/index.ts`), copilot integration (`src/copilot.ts`: findCopilot, classifyBuild, scanBundle, env matrix, MCP config merge), `src/doctor.ts` |
 | `e2e/` | mock-Copilot end-to-end (11 checks, all pass) |
 | `benchmarks/` | seeded corpus + ratio table (`npm run gen`, `npm run bench`) |
 
@@ -64,10 +64,10 @@ better:**
   empirically (dead-port probe + a successful local-model session).
 - The CLI registers MCP servers in `~/.copilot/mcp-config.json`
   (older builds: `mcp.json`); the shape it writes is
-  `{"type":"local","tools":["*"],"command":…,"args":…}`. ctxroom's
+  `{"type":"local","tools":["*"],"command":…,"args":…}`. tds's
   merge/unwrap handles that (marked block + `.ctxroom.bak`).
-- A full live chain works: `ctxroom copilot --lane byok --model
-  incoai/Qwen3.8-27B-Splash` with `CTXROOM_COPILOT_API_URL=
+- A full live chain works: `tds copilot --lane byok --model
+  incoai/Qwen3.8-27B-Splash` with `TDS_COPILOT_API_URL=
   http://localhost:8000` (endpoint ROOT, no `/v1` — the proxy preserves
   the client's path) ran a 12–24 minute agent session on a local Qwen
   model over Tailscale, no GitHub login. **Every request went through
@@ -97,7 +97,7 @@ every request. Root causes, in the order found:
    never runs. (Observed routing: `passthrough:tabular` on a 41 KB
    minified JSON block — the router even mis-classified it.)
 
-So today ctxroom is a **reliable transparent loop with a proven engine
+So today tds is a **reliable transparent loop with a proven engine
 that has never once compressed a real session.** A "proper Headroom
 product" compresses real sessions. That is the gap you close.
 
@@ -171,13 +171,13 @@ All deterministic and offline by default (node:test, no new deps).
    array, object, empty, comments present).
 6. **MCP stdio**: initialize → tools/list → tools/call(retrieve) over a
    real pipe, including the not-found handle path.
-7. **Live-gated tests** (skip unless `CTXROOM_LIVE_EVAL=1`; never in
+7. **Live-gated tests** (skip unless `TDS_LIVE_EVAL=1`; never in
    CI): the §6-E4 harness as a test.
 
 ## 6. Work package C — the evaluation harness
 
 `evals/` package (zero deps; `npm run eval` runs the fast set;
-`CTXROOM_LIVE_EVAL=1` adds the slow live set). Each eval prints a
+`TDS_LIVE_EVAL=1` adds the slow live set). Each eval prints a
 machine-readable JSON report.
 
 - **E1 real-shape corpus + ratio**: the corpus = blocks shaped exactly

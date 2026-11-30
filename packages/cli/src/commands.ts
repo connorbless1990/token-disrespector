@@ -7,8 +7,8 @@ import { readFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import process from "node:process";
-import { CcrStore, Engine, resolveEngineConfig, type EngineConfig, type EngineMessage } from "@ctxroom/core";
-import { PROXY_VERSION, StatsWriter, startProxy } from "@ctxroom/proxy";
+import { CcrStore, Engine, resolveEngineConfig, type EngineConfig, type EngineMessage } from "@token-disrespector/core";
+import { PROXY_VERSION, StatsWriter, startProxy } from "@token-disrespector/proxy";
 
 // ---------------------------------------------------------------------------
 // tds proxy [--port N] [--ccr on|off] [--budget N]
@@ -30,7 +30,7 @@ export async function runProxy(flags: ProxyFlags = {}): Promise<void> {
 
   const running = await startProxy({
     port: flags.port,
-    // env flows through process.env: CTXROOM_HOME, CTXROOM_COPILOT_API_URL,
+    // env flows through process.env: TDS_HOME, TDS_COPILOT_API_URL,
     // GITHUB_COPILOT_ENTERPRISE_*, NODE_EXTRA_CA_CERTS (fetch honors it).
     config,
   });
@@ -69,7 +69,7 @@ export interface StatsFlags {
 
 /** Aggregate the local stats JSONL and print per-day / model / project totals. */
 export async function runStats(flags: StatsFlags = {}): Promise<number> {
-  const home = process.env.CTXROOM_HOME ?? path.join(os.homedir(), ".ctxroom");
+  const home = process.env.TDS_HOME ?? path.join(os.homedir(), ".ctxroom");
   const writer = new StatsWriter(undefined, home);
   try {
     const s = await writer.summary(flags.days ?? 7);
@@ -178,7 +178,7 @@ export async function runRetrieve(hash: string, maxChars?: number): Promise<numb
   const store = new CcrStore();
   const result = await store.retrieve(hash, { maxChars: maxChars ?? 20_000 });
   if (!result) {
-    console.error(`retrieve: no original found for "${hash}" (TTL expired, evicted, or CTXROOM_HOME mismatch)`);
+    console.error(`retrieve: no original found for "${hash}" (TTL expired, evicted, or TDS_HOME mismatch)`);
     return 1;
   }
   process.stdout.write(result.text);

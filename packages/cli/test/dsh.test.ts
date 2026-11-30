@@ -14,7 +14,7 @@ import {
   TDS_BEGIN,
   TDS_END,
   buildLineModel,
-  ctxroomHome,
+  tdsHome,
   dshDoctorItems,
   dshHomeDir,
   findBlockSpan,
@@ -183,12 +183,12 @@ test("planTwin: explicit flags override; no model → empty list (caller must er
 });
 
 test("renderMcpEntry: DSH's canonical insert-wrapped shape", () => {
-  const lines = renderMcpEntry("/usr/bin/node", "/repo/packages/mcp/src/index.ts", "/home/u/.ctxroom");
+  const lines = renderMcpEntry("/usr/bin/node", "/repo/packages/mcp/src/index.ts", "/home/u/.tds");
   const doc = parseYaml(lines.join("\n"));
   assert.ok(doc.ok, doc.ok ? "" : doc.reason);
   const v = must(doc);
-  assert.equal(getIn(v, [0, "insert", 0, "id"])?.kind === "scalar" ? (getIn(v, [0, "insert", 0, "id"]) as { value: unknown }).value : null, "mcp-ctxroom");
-  assert.equal(getIn(v, [0, "insert", 0, "config", "serverName"])?.kind === "scalar" ? (getIn(v, [0, "insert", 0, "config", "serverName"]) as { value: unknown }).value : null, "ctxroom");
+  assert.equal(getIn(v, [0, "insert", 0, "id"])?.kind === "scalar" ? (getIn(v, [0, "insert", 0, "id"]) as { value: unknown }).value : null, "mcp-tds");
+  assert.equal(getIn(v, [0, "insert", 0, "config", "serverName"])?.kind === "scalar" ? (getIn(v, [0, "insert", 0, "config", "serverName"]) as { value: unknown }).value : null, "tds");
   assert.equal(getIn(v, [0, "insert", 0, "config", "transport"])?.kind === "scalar" ? (getIn(v, [0, "insert", 0, "config", "transport"]) as { value: unknown }).value : null, "stdio");
   assert.ok(patchHasMcpEntry(lines.join("\n")));
 });
@@ -197,19 +197,19 @@ test("patchHasMcpEntry: detects both the wrapped and the flat shape", () => {
   // wrapped (DSH's own shape, as hand-written in a profile patch)
   const wrapped = [
     "- insert:",
-    "    - id: mcp-ctxroom",
+    "    - id: mcp-tds",
     "      name: '@deepseek-ai/dsh-mcp-client'",
     "      config:",
-    "        serverName: ctxroom",
+    "        serverName: tds",
     "",
   ].join("\n");
   assert.ok(patchHasMcpEntry(wrapped));
   // flat (a bare top-level entry)
   const flat = [
-    "- id: mcp-ctxroom",
+    "- id: mcp-tds",
     "  name: '@deepseek-ai/dsh-mcp-client'",
     "  config:",
-    "    serverName: ctxroom",
+    "    serverName: tds",
   ].join("\n");
   assert.ok(patchHasMcpEntry(flat));
   // a different entry is not detected
@@ -475,7 +475,7 @@ test("line model: section/child/valueLine spans match the real shape", () => {
 // cordis.patch.yml surgery
 // ---------------------------------------------------------------------------
 
-const MCP_ENTRY = renderMcpEntry("/usr/bin/node", "/repo/mcp.ts", "/home/u/.ctxroom");
+const MCP_ENTRY = renderMcpEntry("/usr/bin/node", "/repo/mcp.ts", "/home/u/.tds");
 
 test("patch merge: empty file → creates with entry + markers", () => {
   const { o, state } = memO(null, "p.yml");
@@ -516,7 +516,7 @@ test("patch merge: re-merge replaces the block (upgrade) and keeps foreign entri
   const raw = "# header\n- id: compaction-basic\n  config:\n    auto: false\n";
   const { o, state } = memO(raw, "p.yml");
   assert.ok(mergeDshPatch("p.yml", { ...o, entry: MCP_ENTRY }).ok);
-  const entry2 = renderMcpEntry("/other/node", "/repo/mcp.ts", "/home/u/.ctxroom");
+  const entry2 = renderMcpEntry("/other/node", "/repo/mcp.ts", "/home/u/.tds");
   const r2 = mergeDshPatch("p.yml", { ...o, entry: entry2 });
   assert.ok(r2.ok, r2.detail);
   const next = state.written!;
@@ -553,7 +553,7 @@ test("patch undo: restores the backup; without backup removes the block", () => 
   const r2 = unmergeDshPatch("p.yml", o3);
   assert.ok(r2.ok, r2.detail);
   assert.match(state2.written!, /compaction-basic/);
-  assert.doesNotMatch(state2.written!, /mcp-ctxroom/);
+  assert.doesNotMatch(state2.written!, /mcp-tds/);
   assert.ok(parseYaml(state2.written!).ok);
 });
 
@@ -582,7 +582,7 @@ test("runDsh: missing upstream → clean error, nothing written", async () => {
   try {
     const code = await runDsh({
       dshHome: home,
-      ctxroomHomeDir: path.join(home, "ctx"),
+      tdsHomeDir: path.join(home, "ctx"),
       env: {},
       log: (l) => logs.push(l),
       health: async () => false,
@@ -605,7 +605,7 @@ test("runDsh: full apply → settings + patch written, summary printed, exit 0",
     const code = await runDsh({
       upstream: "http://127.0.0.1:8000",
       dshHome: home,
-      ctxroomHomeDir: path.join(home, "ctx"),
+      tdsHomeDir: path.join(home, "ctx"),
       env: {},
       log: (l) => logs.push(l),
       health: async () => false,
@@ -637,7 +637,7 @@ test("runDsh: --undo after apply restores settings, clears the patch, stops the 
     const opts = {
       upstream: "http://127.0.0.1:8000",
       dshHome: home,
-      ctxroomHomeDir: path.join(home, "ctx"),
+      tdsHomeDir: path.join(home, "ctx"),
       env: {} as Record<string, string | undefined>,
       log: (l: string) => logs.push(l),
       health: async () => false,
@@ -667,7 +667,7 @@ test("runDsh: healthy proxy with a different upstream that is not ours → refus
     const code = await runDsh({
       upstream: "http://127.0.0.1:8000",
       dshHome: home,
-      ctxroomHomeDir: path.join(home, "ctx"),
+      tdsHomeDir: path.join(home, "ctx"),
       env: {},
       log: (l) => logs.push(l),
       health: async () => true,
@@ -734,13 +734,13 @@ test("runDoctor: picks up the DSH section when a DSH home exists (and --dsh forc
 // homes
 // ---------------------------------------------------------------------------
 
-test("dshHomeDir/ctxroomHome: override > env > default; tilde expansion", () => {
+test("dshHomeDir/tdsHome: override > env > default; tilde expansion", () => {
   assert.equal(dshHomeDir(undefined, {}), path.join(os.homedir(), ".dsh"));
   assert.equal(dshHomeDir(undefined, { DSH_HOME: "/x/dsh" }), "/x/dsh");
   assert.equal(dshHomeDir("/override", { DSH_HOME: "/x/dsh" }), "/override");
   assert.equal(dshHomeDir("~", {}), os.homedir());
-  assert.equal(ctxroomHome({}), path.join(os.homedir(), ".ctxroom"));
-  assert.equal(ctxroomHome({ CTXROOM_HOME: "/c" }), "/c");
+  assert.equal(tdsHome({}), path.join(os.homedir(), ".ctxroom"));
+  assert.equal(tdsHome({ TDS_HOME: "/c" }), "/c");
 });
 
 test("findBlockSpan: markers bound the block; a begin without an end is malformed", () => {

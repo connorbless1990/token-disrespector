@@ -126,7 +126,7 @@ test("lines: single-file cat -n prefixes are stripped for routing", () => {
   assert.ok(!spec!.inner.includes("main.ts:"));
   const re = reassembleWrapper(spec!, spec!.inner);
   assert.ok(re.startsWith("/tmp/proj/src/main.ts\n"));
-  assert.ok(re.includes("[ctxroom:stripped path:line: prefixes (60 lines in the original)"));
+  assert.ok(re.includes("[tds:stripped path:line: prefixes (60 lines in the original)"));
 });
 
 test("lines: a ripgrep dump (many paths) is NOT a wrapper", () => {
@@ -160,7 +160,7 @@ test("reassembleWrapper: span preserves exact layout", () => {
   const suffix = "\n[Output truncated… saved to /tmp/s.txt]";
   const text = prefix + doc + suffix;
   const spec = detectWrapper(text)!;
-  const shrunk = "line one\n… [ctxroom:2 row(s) omitted]\nline three";
+  const shrunk = "line one\n… [tds:2 row(s) omitted]\nline three";
   const out = reassembleWrapper(spec, shrunk);
   assert.equal(out, prefix + shrunk + suffix);
   assert.ok(out.startsWith("/p/q.json\n"));

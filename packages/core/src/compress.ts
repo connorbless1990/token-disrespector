@@ -147,9 +147,9 @@ export class Engine {
         if (config.protectedRegexes.some((re) => re.test(part))) continue; // I10
 
         const routed = this.router.route(part);
-        // A block that already carries ctxroom markers is our own output from
+        // A block that already carries tds markers is our own output from
         // an earlier session — never re-compress it (stable second pass).
-        if (part.includes("[ctxroom:")) {
+        if (part.includes("[tds:")) {
           transforms.push({
             transform: "already-compressed",
             type: routed.type,

@@ -19,7 +19,7 @@
  *
  * The engine stores the whole original in CCR and re-attaches the tool
  * wrapper, so every dropped byte is retrievable; and the engine never
- * re-compresses a block that already carries ctxroom markers, so a second
+ * re-compresses a block that already carries tds markers, so a second
  * pass is a stable no-op.
  */
 import type { BlockCompressor, CompressContext } from "../types.ts";
@@ -310,7 +310,7 @@ export class FragmentCrusher implements BlockCompressor {
 
   compress(text: string, _ctx: CompressContext): string | null {
     // Never re-crush our own output (idempotence: a second pass is a no-op).
-    if (text.includes("[ctxroom:")) return null;
+    if (text.includes("[tds:")) return null;
     // A block that parses whole belongs to the JSON compressor.
     const trimmed = text.trimStart();
     if (trimmed.length >= 200 && (trimmed[0] === "{" || trimmed[0] === "[")) {
@@ -417,7 +417,7 @@ export class FragmentCrusher implements BlockCompressor {
 
     const result =
       out.join("\n") +
-      `\n[ctxroom:fragment kept ${keptTotal} of ${rows.length} row(s)` +
+      `\n[tds:fragment kept ${keptTotal} of ${rows.length} row(s)` +
       (dupCollapsed > 0 ? `, ${dupCollapsed} duplicate line(s) collapsed` : "") +
       (gapCount > 0 ? `; ${gapCount} row(s) omitted (see …)` : "") +
       ` — original is retrievable]`;
@@ -484,7 +484,7 @@ export class FragmentCrusher implements BlockCompressor {
     for (let i = 0; i < body.length; i++) {
       if (keep[i]) {
         if (gap > 0) {
-          out.push(`…[ctxroom:omitted ${gap} element(s) — original is retrievable]…`);
+          out.push(`…[tds:omitted ${gap} element(s) — original is retrievable]…`);
           gap = 0;
         }
         out.push(body[i]);
@@ -492,12 +492,12 @@ export class FragmentCrusher implements BlockCompressor {
         gap++;
       }
     }
-    if (gap > 0) out.push(`…[ctxroom:omitted ${gap} element(s) — original is retrievable]…`);
+    if (gap > 0) out.push(`…[tds:omitted ${gap} element(s) — original is retrievable]…`);
 
     // The last body element includes the container's closing bracket when the
     // document was whole; a truncated tail simply ends mid-element.
     let result = trimmed[0] + out.join(",");
-    if (dupCollapsed > 0) result += `\n[ctxroom:fragment ${dupCollapsed} duplicate element(s) collapsed — original is retrievable]`;
+    if (dupCollapsed > 0) result += `\n[tds:fragment ${dupCollapsed} duplicate element(s) collapsed — original is retrievable]`;
     if (result.length >= text.length) return null;
     return result;
   }

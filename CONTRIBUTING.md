@@ -8,14 +8,26 @@ bar for a useful contribution is low.
 ```bash
 git clone https://github.com/connorbless1990/token-disrespector.git
 cd token-disrespector
-npm install
+npm install       # also builds dist/ via the prepare script
 npm run check     # typecheck, must pass
 npm test          # unit tests, must pass
 npm run e2e       # end-to-end, must pass
 ```
 
-**Requires Node.js >= 23.6** — the source is consumed directly via native
-TypeScript type stripping, so there is no build step.
+**Development requires Node.js >= 23.6** — the tests and scripts consume the
+TypeScript source directly via native type stripping. **The published packages
+require only Node.js >= 20**, because they ship compiled JavaScript.
+
+## Build
+
+```bash
+npm run build     # tsc -b tsconfig.build.json → packages/*/dist
+```
+
+`npm install`, `npm test` and `npm run check` all build first, so you rarely
+need to run this by hand. The output is ESM with type declarations and is
+git-ignored; each package declares `"files": ["dist"]`, and a `prepublishOnly`
+hook rebuilds before any `npm publish` so a stale `dist` cannot ship.
 
 ## Layout
 

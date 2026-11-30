@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { CcrStore, renderMarker } from "../src/ccr.ts";
 
 function tempStore(): { store: CcrStore; dir: string } {
-  const dir = mkdtempSync(join(tmpdir(), "ctxroom-ccr-"));
+  const dir = mkdtempSync(join(tmpdir(), "tds-ccr-"));
   return { store: new CcrStore({ dir, ttlMs: 60_000 }), dir };
 }
 
@@ -46,7 +46,7 @@ test("retrieve windows with offset/continuation", async () => {
 });
 
 test("prefix resolution works after cold start", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "ctxroom-ccr2-"));
+  const dir = mkdtempSync(join(tmpdir(), "tds-ccr2-"));
   const writer = new CcrStore({ dir });
   const hash = await writer.store("some longish deterministic content for prefix lookup tests");
   // fresh store instance: must cold-scan to resolve
@@ -66,7 +66,7 @@ test("oversized originals are refused (returns null)", async () => {
 });
 
 test("ttl eviction removes expired entries", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "ctxroom-ccr3-"));
+  const dir = mkdtempSync(join(tmpdir(), "tds-ccr3-"));
   const store = new CcrStore({ dir, ttlMs: -1 }); // negative ttl: everything is expired
   const hash = await store.store("old entry that must go");
   // A negative-ttl entry is expired the moment it exists. Wait a few ms so
@@ -94,5 +94,5 @@ test("stats reports entries and bytes", async () => {
 
 test("marker renders with 12-hex hash", () => {
   const m = renderMarker("abc123def456", 1200, 300);
-  assert.match(m, /^\[ctxroom:compressed [0-9a-f]{12} · \d+→\d+ tok · retrieve with ctxroom_retrieve\("[0-9a-f]{12}"\) \]$/);
+  assert.match(m, /^\[tds:compressed [0-9a-f]{12} · \d+→\d+ tok · retrieve with tds_retrieve\("[0-9a-f]{12}"\) \]$/);
 });

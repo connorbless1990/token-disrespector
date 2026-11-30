@@ -11,7 +11,7 @@ import { join } from "node:path";
 import { CcrStore } from "../src/index.ts";
 
 const dir = (): string => {
-  const d = mkdtempSync(join(tmpdir(), "ctxroom-ccr-scale-"));
+  const d = mkdtempSync(join(tmpdir(), "tds-ccr-scale-"));
   test.after(() => rmSync(d, { recursive: true, force: true }));
   return d;
 };

@@ -1,5 +1,5 @@
 /**
- * The ctxroom proxy: a loopback reverse proxy that compresses LLM request
+ * The tds proxy: a loopback reverse proxy that compresses LLM request
  * bodies on the way out and passes everything else through unmodified.
  *
  *   copilot CLI ──env COPILOT_API_URL──▶ 127.0.0.1:8788 ──▶ api.githubcopilot.com
@@ -19,7 +19,7 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { PassThrough, Readable } from "node:stream";
 import type { ReadableStream } from "node:stream/web";
-import { Engine, resolveEngineConfig, type EngineConfig } from "@ctxroom/core";
+import { Engine, resolveEngineConfig, type EngineConfig } from "@token-disrespector/core";
 import { compressibleRoute, applyBody, parseBody } from "./normalize.ts";
 import { resolveUpstreamBase, type UpstreamEnv } from "./upstream.ts";
 import { StatsWriter, type RequestStats } from "./stats.ts";
@@ -65,7 +65,7 @@ export async function startProxy(options: ProxyOptions = {}): Promise<RunningPro
   const port = options.port ?? 8788;
   const upstreamBase = options.upstreamBase ?? resolveUpstreamBase(env);
   const engine = options.engine ?? new Engine(resolveEngineConfig(options.config ?? {}, env));
-  const stats = options.stats ?? new StatsWriter(undefined, env.CTXROOM_HOME);
+  const stats = options.stats ?? new StatsWriter(undefined, env.TDS_HOME);
   const maxBodyBytes = options.maxBodyBytes ?? 32 * 1024 * 1024;
 
   const server = createServer(async (req, res) => {
@@ -75,7 +75,7 @@ export async function startProxy(options: ProxyOptions = {}): Promise<RunningPro
       if (!res.headersSent) {
         res.writeHead(502, { "content-type": "application/json" });
       }
-      res.end(JSON.stringify({ error: { message: `ctxroom proxy error: ${String(e)}` } }));
+      res.end(JSON.stringify({ error: { message: `tds proxy error: ${String(e)}` } }));
     }
   });
 
@@ -106,7 +106,7 @@ export async function startProxy(options: ProxyOptions = {}): Promise<RunningPro
       res.writeHead(200, { "content-type": "application/json" });
       res.end(
         JSON.stringify({
-          name: "ctxroom-proxy",
+          name: "tds-proxy",
           version: PROXY_VERSION,
           ok: true,
           upstreamBase,

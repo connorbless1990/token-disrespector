@@ -1,13 +1,13 @@
 /**
- * ctxroom evals — CLI.
+ * tds evals — CLI.
  *
  *   npm run eval                 fast deterministic set (no network, no model)
  *   npm run eval -- --live       fast set + live set (needs the local model)
  *   npm run eval -- e1 e3        only the named evals
- *   CTXROOM_LIVE_EVAL=1 …        same gate as --live (for CI)
+ *   TDS_LIVE_EVAL=1 …        same gate as --live (for CI)
  *
  * The fast set must run on a stranger's machine with nothing but Node.
- * The live set is gated: without CTXROOM_LIVE_EVAL it prints what would run
+ * The live set is gated: without TDS_LIVE_EVAL it prints what would run
  * and skips — never a silent failure.
  */
 import { execSync } from "node:child_process";
@@ -21,6 +21,10 @@ import { runE6, e6ToReport, E6_TARGET_P99_MS } from "./e6.ts";
 import { runE7, e7ToReport } from "./e7.ts";
 import { runE8 } from "./e8.ts";
 import { DEFAULT_SEED } from "./corpus.ts";
+import { applyLegacyEnv } from "@token-disrespector/core";
+
+// Honor pre-rename CTXROOM_* environment variables for this process.
+applyLegacyEnv();
 
 const git = ((): string => {
   try {
@@ -76,7 +80,7 @@ const E4: EvalDef = {
   live: true,
   async run(live: boolean) {
     if (!live) {
-      return { pass: true, text: "E4 live compression+retrieve: SKIPPED (needs CTXROOM_LIVE_EVAL=1)" };
+      return { pass: true, text: "E4 live compression+retrieve: SKIPPED (needs TDS_LIVE_EVAL=1)" };
     }
     const r = await runE4();
     return { pass: r.pass, text: r.text };
@@ -113,13 +117,13 @@ const E7: EvalDef = {
   },
 };
 
-// E8 (live): real DSH (headless) + local model through the proxy + ctxroom MCP.
+// E8 (live): real DSH (headless) + local model through the proxy + tds MCP.
 const E8: EvalDef = {
   id: "e8",
   live: true,
   async run(live: boolean) {
     if (!live) {
-      return { pass: true, text: "E8 DSH live compression+retrieve: SKIPPED (needs CTXROOM_LIVE_EVAL=1)" };
+      return { pass: true, text: "E8 DSH live compression+retrieve: SKIPPED (needs TDS_LIVE_EVAL=1)" };
     }
     const r = await runE8();
     return { pass: r.pass, text: r.text };
@@ -130,7 +134,7 @@ const ALL: EvalDef[] = [E1, E2, E3, E4, E5, E6, E7, E8];
 
 async function main() {
   const args = process.argv.slice(2);
-  const wantLive = args.includes("--live") || process.env.CTXROOM_LIVE_EVAL === "1";
+  const wantLive = args.includes("--live") || process.env.TDS_LIVE_EVAL === "1";
   const named = args.filter((a) => !a.startsWith("--"));
   const chosen = named.length > 0 ? ALL.filter((e) => named.includes(e.id)) : ALL;
   if (named.length > 0 && chosen.length === 0) {
@@ -138,7 +142,7 @@ async function main() {
     process.exit(2);
   }
 
-  console.log(`ctxroom evals · git ${git} · live=${wantLive}`);
+  console.log(`tds evals · git ${git} · live=${wantLive}`);
   let failed = 0;
   for (const e of chosen) {
     if (e.live && !wantLive) {

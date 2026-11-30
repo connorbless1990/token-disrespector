@@ -16,20 +16,20 @@ this shared local model, and at what quality cost?*
   The whole repo IS tds.
 - What it is: a loopback compression proxy between an agent CLI and the model. It compresses
   big text blocks in **requests** (never responses), stores each original byte-exact in a local
-  content-addressed store (CCR), leaves a `[ctxroom:compressed <12hex-handle> …]` marker,
+  content-addressed store (CCR), leaves a `[tds:compressed <12hex-handle> …]` marker,
   re-sends the frozen prefix byte-identically (so the model server's KV cache keeps hitting),
   records per-request stats (tokensBefore/After, transforms, ccrStored, ms) as JSONL, and serves
-  an MCP stdio server exposing `ctxroom_retrieve <hash>` + `ctxroom_stats` so the model can
+  an MCP stdio server exposing `tds_retrieve <hash>` + `tds_stats` so the model can
   fetch originals back.
 - Packages: `packages/core` (engine: 9 compressors, `ContentRouter`, CCR store, invariants),
   `packages/proxy` (loopback HTTP proxy, upstream, stats), `packages/mcp` (stdio MCP server),
   `packages/cli` (the `tds` binary: copilot / proxy / stats / simulate / retrieve / doctor /
-  unwrap), `packages/evals` (E1–E7; **E4 = live end-to-end**, gated by `CTXROOM_LIVE_EVAL`).
+  unwrap), `packages/evals` (E1–E7; **E4 = live end-to-end**, gated by `TDS_LIVE_EVAL`).
 - House rules: zero runtime deps, loopback only, zero telemetry, erasable TS on Node ≥ 23.6,
   143-test suite (`npm test`), `npm run check`, bench + e2e + evals.
 - Brand seams (intentional — do not "fix" these): the command is `tds`, the product is
-  token-disrespector; but `CTXROOM_*` vars, the `~/.ctxroom` data dir, `[ctxroom:…]` markers,
-  the `// ctxroom:begin` MCP marker, the MCP server name `ctxroom`, and the `@ctxroom/*` package
+  token-disrespector; but `TDS_*` vars, the `~/.ctxroom` data dir, `[tds:…]` markers,
+  the `// tds:begin` MCP marker, the MCP server name `tds`, and the `@token-disrespector/*` package
   scope all keep the old codename on purpose, so working installs never break on the rename.
 - Known quirk: the `npm link`ed `tds` bin **exits silently** — the entry's auto-run guard
   compares `import.meta.url` (realpath) against `pathToFileURL(process.argv[1])` (the symlink
@@ -88,7 +88,7 @@ this shared local model, and at what quality cost?*
    entry untouched so the control arm is a one-line flip. Model id, wire (chat-completions
    under `/v1`), and everything else stay identical across arms.
 2. **The tds proxy upstream rule:** the proxy appends the *client's full path* to the upstream
-   base. Start it with `CTXROOM_COPILOT_API_URL=http://127.0.0.1:8000` — **endpoint root, no
+   base. Start it with `TDS_COPILOT_API_URL=http://127.0.0.1:8000` — **endpoint root, no
    `/v1`** (a `/v1` suffix would double up and 404). Default port 8788; pidfile
    `~/.ctxroom/proxy-8788.json`; `/health`; reuse `ensureProxy`/`stopProxy` from
    `packages/cli/src/copilot.ts` for lifecycle.
@@ -103,10 +103,10 @@ this shared local model, and at what quality cost?*
    # exact top-level key per the mcp-client README "Use this package" — verify, then:
    mcp-client:
      - transport: stdio
-       serverName: ctxroom
+       serverName: tds
        command: node
        args: ["<tds repo>/packages/mcp/src/index.ts"]
-       env: { CTXROOM_HOME: /Users/akshaysingh/.ctxroom }
+       env: { TDS_HOME: /Users/akshaysingh/.ctxroom }
    ```
 4. **DSH compaction is on by default and rewrites history.** That collides with tds's
    frozen-prefix byte-identity premise (a compaction rewrite busts the model's KV cache; and
@@ -146,15 +146,15 @@ mount it, the exact headless profile mechanics, and what the session JSONL recor
 one-page seam map with file:line refs to the tds repo as `docs/dsh-seams.md`.
 
 ### Phase 1 — Route DSH through tds (config-first)
-1. Start the tds proxy: `CTXROOM_COPILOT_API_URL=http://127.0.0.1:8000 node
+1. Start the tds proxy: `TDS_COPILOT_API_URL=http://127.0.0.1:8000 node
    packages/cli/src/index.ts proxy --port 8788` (detached; lifecycle via ensure/stop helpers).
 2. Add the `incoai-tds` provider to `~/.dsh/settings.yaml` (§2.1) — flip
    `agent-default-model` for the treatment arm.
-3. Add the mcp-client entry (§2.3) so the agent gets `ctxroom_retrieve` / `ctxroom_stats`.
+3. Add the mcp-client entry (§2.3) so the agent gets `tds_retrieve` / `tds_stats`.
 4. **Prove it live:** a DSH session (headless or web GUI) that reads the seeded 13 KB log
    (reuse the `packages/evals/src/e4.ts` seed recipe verbatim) must produce: (a) ≥1 stats row
    with `ccrStored ≥ 1` and `tokensSaved > 0`; (b) ≥1 CCR entry under `~/.ctxroom/cache`;
-   (c) the model calling `ctxroom_retrieve` and receiving the **byte-exact** original;
+   (c) the model calling `tds_retrieve` and receiving the **byte-exact** original;
    (d) a correct final answer mentioning the seeded VORTEX-7001 burst.
 5. Document the user-facing recipe in the tds README (a "Using tds with DSH" section: the two
    config snippets, proxy start/stop, and the one-line undo).
@@ -220,7 +220,7 @@ against the §3 prediction, the compaction-interaction outcome, and honest limit
   http://127.0.0.1:3080.
 - The tds repo's `packages/evals/src/e4.ts` is a working template for a self-contained live
   run (temp home, temp seeded repo, in-process proxy, the full assertion set,
-  `CTXROOM_LIVE_*` knobs) — borrow its shape for the DSH workload if headless turns out to be
+  `TDS_LIVE_*` knobs) — borrow its shape for the DSH workload if headless turns out to be
   awkward to script.
 - **If you are a DSH session, you are running on that same model.** Your own turns contend
   with your own experiments. Budget for it; go quiet during long runs.

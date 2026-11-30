@@ -20,7 +20,7 @@ import {
   resolveEngineConfig,
   messageText,
   type EngineMessage,
-} from "@ctxroom/core";
+} from "@token-disrespector/core";
 import { generateCorpus, DEFAULT_SEED, type Shape } from "./corpus.ts";
 import { writeReport, pct, type EvalReport } from "./report.ts";
 
@@ -81,7 +81,7 @@ export async function runE1(seed: number = DEFAULT_SEED, ccrDir?: string): Promi
   const session = buildSession(corpus);
   const engine = new Engine(
     resolveEngineConfig(
-      { ccr: { enabled: true, dir: ccrDir ?? join(mkdtempSync(join(tmpdir(), "ctxroom-e1-")), "ccr") } },
+      { ccr: { enabled: true, dir: ccrDir ?? join(mkdtempSync(join(tmpdir(), "tds-e1-")), "ccr") } },
       {} as NodeJS.ProcessEnv
     )
   );

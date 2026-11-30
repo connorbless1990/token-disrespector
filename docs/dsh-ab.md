@@ -14,9 +14,9 @@ the shared model died under dual-session load).
 
 | Arm | Provider route | Proxy | MCP row | Purpose |
 |---|---|---|---|---|
-| **T** — treatment | `incoai-tds` → `http://127.0.0.1:8788/v1` | running, `--ccr on` | `mcp__ctxroom__*` present | the full tds effect |
+| **T** — treatment | `incoai-tds` → `http://127.0.0.1:8788/v1` | running, `--ccr on` | `mcp__tds__*` present | the full tds effect |
 | **C** — control | `incoai` → `http://127.0.0.1:8000/v1` (direct) | irrelevant (not in path) | absent | the baseline |
-| **P** — passthrough (optional) | `incoai-tds` | running, `--ccr off` | `mcp__ctxroom__*` present | isolates the proxy's own overhead (no lossy compression; stats must show zero transforms) |
+| **P** — passthrough (optional) | `incoai-tds` | running, `--ccr off` | `mcp__tds__*` present | isolates the proxy's own overhead (no lossy compression; stats must show zero transforms) |
 
 Switching arms = one line in `~/.dsh/settings.yaml` (`agent-default-model.provider`),
 hot-reloaded; the runner script writes it, waits 1 s, and restores on exit. The two routes
@@ -24,7 +24,7 @@ differ only in `baseURL`; model id, wire (`openai-completions` under `/v1`), key
 everything else are identical across arms.
 
 **Known asymmetry, published up front:** arm T carries two extra tool definitions
-(`mcp__ctxroom__ctxroom_retrieve`, `mcp__ctxroom__ctxroom_stats`) in every request —
+(`mcp__tds__tds_retrieve`, `mcp__tds__tds_stats`) in every request —
 measured from `request/header` events and reported as part of T's overhead. That is an
 inherent part of the tds setup (the agent must be able to fetch originals), not a bug.
 
@@ -40,9 +40,9 @@ Overlay applied via `dsh --profile headless --patch <arm.yml>`:
 - `session-persistence-jsonl` → `config: { root: <~/.dsh/sessions>, compression: 'none' }`
   in **all** arms: plain JSONL (no multi-frame zstd) so the measurement parser is trivial
   and identical for both arms.
-- Arm T/P add the `mcp-ctxroom` insert row (mcp-client, stdio, `node packages/mcp/src/index.ts`).
+- Arm T/P add the `mcp-tds` insert row (mcp-client, stdio, `node packages/mcp/src/index.ts`).
 - `DSH_TELEMETRY_DISABLED=1` on every experiment process (shipped OTel is FEEDBACK_ONLY, but
-  the run must be clean); `CTXROOM_HOME=~/.ctxroom` default.
+  the run must be clean); `TDS_HOME=~/.ctxroom` default.
 
 Workdir: a freshly generated seeded repo (below) — the DSH workspace root, so the agent's
 file tools operate on it. `cwd` normalization (`/var` → `/private/var`) is handled in the

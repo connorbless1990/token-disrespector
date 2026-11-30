@@ -41,7 +41,7 @@ export class JsonCrusher implements BlockCompressor {
     const notes: string[] = [];
     this.crushTree(parsed, notes);
     if (notes.length > 0) {
-      out = JSON.stringify(parsed) + "\n" + notes.map((n) => `[ctxroom:${n}]`).join("\n");
+      out = JSON.stringify(parsed) + "\n" + notes.map((n) => `[tds:${n}]`).join("\n");
     }
 
     if (out.length >= text.length) return null;

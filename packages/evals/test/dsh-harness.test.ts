@@ -4,7 +4,7 @@
  * The A/B is expensive (shared model, hours), so its machinery must be
  * proven cheap and offline: the provider flip, the seed determinism,
  * the battery scorer, the metric math, and the task/question contract.
- * Live runs are gated separately (CTXROOM_LIVE_EVAL) like E4/E8.
+ * Live runs are gated separately (TDS_LIVE_EVAL) like E4/E8.
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -177,8 +177,8 @@ test("arm overlays exist with the expected rows", () => {
   assert.match(common, /auto: false/);
   assert.match(common, /- id: session-persistence-jsonl/);
   assert.match(common, /compression: 'none'/);
-  const mcp = readFileSync(join(import.meta.dirname, "..", "src", "dsh", "overlays", "mcp-ctxroom.yml"), "utf8");
+  const mcp = readFileSync(join(import.meta.dirname, "..", "src", "dsh", "overlays", "mcp-tds.yml"), "utf8");
   assert.match(mcp, /name: '@deepseek-ai\/dsh-mcp-client'/);
-  assert.match(mcp, /serverName: ctxroom/);
+  assert.match(mcp, /serverName: tds/);
   assert.match(mcp, /packages\/mcp\/src\/index\.ts/);
 });

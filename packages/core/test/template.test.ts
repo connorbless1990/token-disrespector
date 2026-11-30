@@ -22,7 +22,7 @@ function reconstructLineMode(input: string, output: string): string {
   let template: string[] | null = null;
   let expect = 0;
   for (const line of outLines) {
-    const m = line.match(/^\[ctxroom:template T\d+: (.*)\] \((\d+) occ\)$/);
+    const m = line.match(/^\[tds:template T\d+: (.*)\] \((\d+) occ\)$/);
     if (m) {
       template = m[1]!.split(" ");
       expect = parseInt(m[2]!, 10);
@@ -93,7 +93,7 @@ test("statement mode: 5000-statement single-line bundle compresses, stays one li
   assert.ok(out!.length < text.length, "I3");
   // Losslessness by reconstruction: fill the template's wildcards with each
   // variant row, in order, and the original token stream must reappear.
-  const m = out!.match(/^\[ctxroom:template T\d+: (.*)\] \((\d+) occ\)(?: (.*))?$/);
+  const m = out!.match(/^\[tds:template T\d+: (.*)\] \((\d+) occ\)(?: (.*))?$/);
   assert.ok(m, "one template + variant stream");
   const template = m![1]!.split(" ");
   const n = parseInt(m![2]!, 10);
@@ -117,7 +117,7 @@ test("engine: lossless reformat applies with the CCR disabled (I8 refined)", asy
     `2026-09-21T10:00:${String(i % 60).padStart(2, "0")}Z INFO [vite] transforming src/file${i % 7}.ts chunk ${i} (1${i % 9}2 ms)`
   ).join("\n");
   const cfg = resolveEngineConfig(
-    { ccr: { enabled: false, dir: join(mkdtempSync(join(tmpdir(), "ctxroom-tpl-")), "ccr") } },
+    { ccr: { enabled: false, dir: join(mkdtempSync(join(tmpdir(), "tds-tpl-")), "ccr") } },
     {} as NodeJS.ProcessEnv
   );
   const engine = new Engine(cfg);
@@ -138,7 +138,7 @@ test("engine: a reformat is stable on resubmission (I2 + idempotence)", async ()
     `2026-09-21T10:00:${String(i % 60).padStart(2, "0")}Z INFO [vite] transforming src/file${i % 7}.ts chunk ${i} (1${i % 9}2 ms)`
   ).join("\n");
   const cfg = resolveEngineConfig(
-    { ccr: { enabled: true, dir: join(mkdtempSync(join(tmpdir(), "ctxroom-tpl-")), "ccr") } },
+    { ccr: { enabled: true, dir: join(mkdtempSync(join(tmpdir(), "tds-tpl-")), "ccr") } },
     {} as NodeJS.ProcessEnv
   );
   const engine = new Engine(cfg);

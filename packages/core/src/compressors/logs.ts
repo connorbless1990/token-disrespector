@@ -78,7 +78,7 @@ export class LogCrusher implements BlockCompressor {
       for (let i = start; i < end; i++) inRun[i] = true;
       runStartHeader.set(
         start,
-        `[ctxroom:template T${tid}: ${run.tokens.join(" ")}] (${n} line(s))`
+        `[tds:template T${tid}: ${run.tokens.join(" ")}] (${n} line(s))`
       );
     }
 
@@ -190,9 +190,9 @@ export class LogCrusher implements BlockCompressor {
       .join(" ");
     let result =
       out.join("\n") +
-      (tally ? `\n[ctxroom:log-levels ${tally}${gapNote ? `; ${gapNote} collapsed run(s)` : ""}]` : "");
+      (tally ? `\n[tds:log-levels ${tally}${gapNote ? `; ${gapNote} collapsed run(s)` : ""}]` : "");
     if (collapsedRuns > 0) {
-      result += `\n[ctxroom:log-templates ${collapsedRuns} template(s) covering ${collapsedLines} of ${lines.length} lines — original is retrievable]`;
+      result += `\n[tds:log-templates ${collapsedRuns} template(s) covering ${collapsedLines} of ${lines.length} lines — original is retrievable]`;
     }
     if (!text.endsWith("\n")) result = result.replace(/\n+$/, "");
 

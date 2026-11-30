@@ -1,5 +1,5 @@
 {
-  "name": "@ctxroom/core",
+  "name": "@token-disrespector/core",
   "version": "1.0.0",
   "description": "Content-routed context compression engine with reversible retrieval (CCR). Zero runtime dependencies.",
   "license": "MIT",
@@ -26,19 +26,26 @@
     "proxy"
   ],
   "type": "module",
-  "main": "src/index.ts",
+  "main": "dist/index.js",
   "exports": {
-    ".": "./src/index.ts"
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
   },
   "engines": {
-    "node": ">=23.6"
+    "node": ">=20"
   },
   "publishConfig": {
     "access": "public"
   },
   "files": [
-    "src/**/*.ts",
+    "dist",
     "README.md",
     "LICENSE"
-  ]
+  ],
+  "types": "dist/index.d.ts",
+  "scripts": {
+    "prepublishOnly": "npm --prefix ../.. run build"
+  }
 }

@@ -11,7 +11,7 @@
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Engine, messageText, resolveEngineConfig, type EngineMessage } from "@ctxroom/core";
+import { Engine, messageText, resolveEngineConfig, type EngineMessage } from "@token-disrespector/core";
 import { generateCorpus, DEFAULT_SEED } from "./corpus.ts";
 import { writeReport, pct, type EvalReport } from "./report.ts";
 
@@ -54,7 +54,7 @@ export interface E3Result {
 }
 
 export async function runE3(ccrDir?: string): Promise<E3Result> {
-  const dir = ccrDir ?? join(mkdtempSync(join(tmpdir(), "ctxroom-e3-")), "ccr");
+  const dir = ccrDir ?? join(mkdtempSync(join(tmpdir(), "tds-e3-")), "ccr");
   const engine = new Engine(
     resolveEngineConfig({ ccr: { enabled: true, dir } }, {} as NodeJS.ProcessEnv)
   );

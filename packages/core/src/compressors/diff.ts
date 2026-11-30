@@ -43,7 +43,7 @@ export class DiffCrusher implements BlockCompressor {
         out.push(...this.renderFile(f, true));
       } else {
         const name = f.name || "(unnamed)";
-        out.push(`diff --git ${name} ${name}  [ctxroom: ${f.changed} changed line(s), ${f.lines.length} line(s) omitted]`);
+        out.push(`diff --git ${name} ${name}  [tds: ${f.changed} changed line(s), ${f.lines.length} line(s) omitted]`);
       }
     }
     const result = out.join("\n");
@@ -153,7 +153,7 @@ export class DiffCrusher implements BlockCompressor {
     if (!whole && out.length > 40) {
       // safety: if a "reduced" file rendered large, trim its body
       const head = out.slice(0, 12);
-      return [...head, `[ctxroom: ${out.length - head.length} diff line(s) omitted]`];
+      return [...head, `[tds: ${out.length - head.length} diff line(s) omitted]`];
     }
     return out;
   }

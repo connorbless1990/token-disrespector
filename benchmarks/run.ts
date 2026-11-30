@@ -15,6 +15,10 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { ContentRouter } from "../packages/core/src/index.ts";
+import { applyLegacyEnv } from "@token-disrespector/core";
+
+// Honor pre-rename CTXROOM_* environment variables for this process.
+applyLegacyEnv();
 
 const CORPUS_DIR = join(fileURLToPath(new URL("./", import.meta.url)), "corpus");
 
