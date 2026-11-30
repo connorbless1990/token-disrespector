@@ -7,13 +7,13 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { CcrStore } from "@ctxroom/core";
-import { dispatch, TOOLS } from "../src/index.ts";
+import { dispatch, TOOLS, SERVER_INFO } from "../src/index.ts";
 
 const MCP_SRC = fileURLToPath(new URL("../src/index.ts", import.meta.url));
 
@@ -318,4 +318,14 @@ test("dispatch: tool specs match the wire contract", () => {
   assert.ok(retrieve.description.length > 0);
   assert.ok(stats.description.length > 0);
   assert.equal((retrieve.inputSchema as { type: string }).type, "object");
+});
+
+test("SERVER_INFO.version matches package.json", () => {
+  // The MCP handshake is what directory reviewers and MCP clients display.
+  // A release bump that leaves it stale makes the package look broken.
+  const pkg = JSON.parse(
+    readFileSync(new URL("../package.json", import.meta.url), "utf8"),
+  ) as { name: string; version: string };
+  assert.equal(SERVER_INFO.name, "ctxroom");
+  assert.equal(SERVER_INFO.version, pkg.version);
 });

@@ -265,7 +265,7 @@ test("GET /health reports upstream, ccr, sessions, version", async () => {
     assert.equal(res.status, 200);
     const j = (await res.json()) as Record<string, unknown>;
     assert.equal(j.ok, true);
-    assert.equal(j.version, "0.1.0");
+    assert.equal(j.version, "1.0.0");
     assert.equal(j.upstreamBase, `http://127.0.0.1:${h.upstream.port}`);
     assert.equal(j.ccr, true);
     assert.equal(typeof j.sessions, "number");

@@ -21,7 +21,10 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { CcrStore, defaultHome } from "@ctxroom/core";
 
 export const PROTOCOL_VERSION = "2024-11-05";
-export const SERVER_INFO = { name: "ctxroom", version: "0.1.0" };
+// Kept in lockstep with packages/mcp/package.json by a test in
+// test/mcp.test.ts, so a release bump cannot leave the MCP handshake
+// reporting a stale version to clients and directories.
+export const SERVER_INFO = { name: "ctxroom", version: "1.0.0" };
 
 export interface ToolSpec {
   name: string;
