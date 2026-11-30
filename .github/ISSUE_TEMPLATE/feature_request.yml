@@ -1,0 +1,30 @@
+name: Feature request
+description: Suggest a capability or improvement
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem are you hitting?
+      description: Describe the situation, not the solution.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What you think should happen
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives you considered
+  - type: checkboxes
+    id: constraints
+    attributes:
+      label: Does this respect the three design constraints?
+      options:
+        - label: Nothing leaves the machine (loopback only)
+          required: true
+        - label: Model answers are never rewritten
+          required: true
+        - label: Fail-open — errors pass the request through unchanged
+          required: true

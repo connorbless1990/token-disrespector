@@ -1,5 +1,17 @@
 # token-disrespector
 
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![Node.js >= 23.6](https://img.shields.io/badge/node-%3E%3D23.6-brightgreen)](https://nodejs.org)
+[![runtime dependencies: 0](https://img.shields.io/badge/runtime%20dependencies-0-success)](package.json)
+[![tests: 188 passing](https://img.shields.io/badge/tests-188%20passing-brightgreen)](packages)
+
+```bash
+npm i -g ctxroom     # install (Node >= 23.6)
+tds proxy            # start the compressor on 127.0.0.1:8788
+tds copilot -p "hi"  # run the Copilot CLI through it
+tds stats            # see what you saved
+```
+
 A tool that makes AI coding agents use fewer words.
 
 It sits between two programs:

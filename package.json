@@ -1,8 +1,31 @@
 {
   "name": "token-disrespector",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "private": true,
-  "description": "token-disrespector — local-first context compression for AI coding agents. It shrinks the conversation on the way to the model, keeps every original one fetch away, and never lets your bill or your KV cache feel it. Node.js, zero runtime dependencies.",
+  "description": "token-disrespector \u2014 local-first context compression for AI coding agents. It shrinks the conversation on the way to the model, keeps every original one fetch away, and never lets your bill or your KV cache feel it. Node.js, zero runtime dependencies.",
+  "license": "MIT",
+  "author": "Akshay Singh",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/connorbless1990/token-disrespector.git"
+  },
+  "homepage": "https://github.com/connorbless1990/token-disrespector#readme",
+  "bugs": {
+    "url": "https://github.com/connorbless1990/token-disrespector/issues"
+  },
+  "keywords": [
+    "ai",
+    "llm",
+    "ai-agents",
+    "claude-code",
+    "github-copilot",
+    "mcp",
+    "model-context-protocol",
+    "context-compression",
+    "token-optimization",
+    "developer-tools",
+    "proxy"
+  ],
   "type": "module",
   "workspaces": [
     "packages/*"

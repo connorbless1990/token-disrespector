@@ -1,17 +1,48 @@
 {
   "name": "ctxroom",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "description": "CLI: run the compression proxy, wrap Copilot CLI, inspect savings.",
+  "license": "MIT",
+  "author": "Akshay Singh",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/connorbless1990/token-disrespector.git"
+  },
+  "homepage": "https://github.com/connorbless1990/token-disrespector#readme",
+  "bugs": {
+    "url": "https://github.com/connorbless1990/token-disrespector/issues"
+  },
+  "keywords": [
+    "ai",
+    "llm",
+    "ai-agents",
+    "claude-code",
+    "github-copilot",
+    "mcp",
+    "model-context-protocol",
+    "context-compression",
+    "token-optimization",
+    "developer-tools",
+    "proxy"
+  ],
   "type": "module",
   "bin": {
     "tds": "src/index.ts"
   },
   "main": "src/index.ts",
   "dependencies": {
-    "@ctxroom/core": "0.1.0",
-    "@ctxroom/proxy": "0.1.0"
+    "@ctxroom/core": "1.0.0",
+    "@ctxroom/proxy": "1.0.0"
   },
   "engines": {
     "node": ">=23.6"
-  }
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "files": [
+    "src/**/*.ts",
+    "README.md",
+    "LICENSE"
+  ]
 }
