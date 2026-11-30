@@ -64,7 +64,10 @@ jobs:
           set -euo pipefail
           for pkg in core proxy mcp cli; do
             echo "::group::$pkg"
-            npm pack --dry-run --workspace "packages/$pkg" | tee "/tmp/$pkg.txt"
+            # `npm notice` writes to stderr, so 2>&1 is required to capture it.
+            npm pack --dry-run --workspace "packages/$pkg" 2>&1 | tee "/tmp/$pkg.txt"
+            # Guard against an empty or truncated capture passing the greps below.
+            test "$(wc -l < "/tmp/$pkg.txt")" -ge 5
             grep -q 'dist/index.js' "/tmp/$pkg.txt"
             grep -q 'LICENSE' "/tmp/$pkg.txt"
             ! grep -q 'notice src/' "/tmp/$pkg.txt"
