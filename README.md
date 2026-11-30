@@ -1,9 +1,11 @@
 # token-disrespector
 
+![token-disrespector — cut your AI coding agent's token spend, locally](docs/social-preview.png)
+
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Node.js >= 23.6](https://img.shields.io/badge/node-%3E%3D23.6-brightgreen)](https://nodejs.org)
 [![runtime dependencies: 0](https://img.shields.io/badge/runtime%20dependencies-0-success)](package.json)
-[![tests: 188 passing](https://img.shields.io/badge/tests-188%20passing-brightgreen)](packages)
+[![tests: 188 passing](https://img.shields.io/badge/tests-189%20passing-brightgreen)](packages)
 
 ```bash
 npm i -g ctxroom     # install (Node >= 23.6)
