@@ -2,6 +2,7 @@
 
 ![token-disrespector — cut your AI coding agent's token spend, locally](docs/social-preview.png)
 
+[![CI](https://github.com/connorbless1990/token-disrespector/actions/workflows/ci.yml/badge.svg)](https://github.com/connorbless1990/token-disrespector/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Node.js >= 20](https://img.shields.io/badge/node-%3E%3D20-brightgreen)](https://nodejs.org)
 [![runtime dependencies: 0](https://img.shields.io/badge/runtime%20dependencies-0-success)](package.json)

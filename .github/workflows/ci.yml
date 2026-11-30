@@ -1,0 +1,73 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  # The tests, e2e run and typecheck all consume the TypeScript source
+  # directly, which needs Node >= 23.6 for native type stripping. One job
+  # covers that; the runtime-support matrix lives in `dist` below.
+  source:
+    name: source (node 24)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run check
+      - run: npm test
+      - run: npm run e2e
+
+  # What users actually get. These are the Node versions the packages claim
+  # to support (`engines.node >= 20`), verified against the built artifact
+  # rather than assumed from the manifest.
+  dist:
+    name: dist (node ${{ matrix.node }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        node: [20, 22, 24]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - run: npm run smoke:dist
+
+  # A release that ships without .d.ts, without a LICENSE, or with the source
+  # accidentally included is a broken release. Check the tarballs themselves.
+  package:
+    name: package contents
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - name: each tarball has dist, LICENSE and no source or build cache
+        run: |
+          set -euo pipefail
+          for pkg in core proxy mcp cli; do
+            echo "::group::$pkg"
+            npm pack --dry-run --workspace "packages/$pkg" | tee "/tmp/$pkg.txt"
+            grep -q 'dist/index.js' "/tmp/$pkg.txt"
+            grep -q 'LICENSE' "/tmp/$pkg.txt"
+            ! grep -q 'notice src/' "/tmp/$pkg.txt"
+            ! grep -q 'tsbuildinfo' "/tmp/$pkg.txt"
+            echo "::endgroup::"
+          done

@@ -21,8 +21,14 @@ require only Node.js >= 20**, because they ship compiled JavaScript.
 ## Build
 
 ```bash
-npm run build     # tsc -b tsconfig.build.json → packages/*/dist
+npm run build      # tsc -b tsconfig.build.json → packages/*/dist
+npm run smoke:dist # prove the built artifact works on THIS node version
 ```
+
+`npm run smoke:dist` is the one check the unit tests cannot do for you: it runs
+the compiled `dist/` — the CLI, the MCP handshake and a real compression
+round-trip through the proxy — so it is meaningful on any Node >= 20, while
+`npm test` requires the TypeScript-capable Node 23.6+.
 
 `npm install`, `npm test` and `npm run check` all build first, so you rarely
 need to run this by hand. The output is ESM with type declarations and is
