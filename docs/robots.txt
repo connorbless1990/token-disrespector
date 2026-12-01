@@ -1,0 +1,3 @@
+User-agent: *
+Allow: /
+Sitemap: https://connorbless1990.github.io/token-disrespector/sitemap.xml

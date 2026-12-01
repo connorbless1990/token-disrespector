@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>token-disrespector — cut your AI agent's token spend (local-first)</title><meta name="description" content="token-disrespector is a local proxy that compresses large blocks in AI coding agent requests, keeps originals one tool call away, and never breaks the prompt cache.">
+<link rel="stylesheet" href="_style.css">
+</head><body><main>
+<nav><a href="./">Home</a><a href="reduce-tokens-claude-code.html">Reduce tokens</a><a href="prompt-cache-compression.html">Prompt cache</a><a href="mcp-tool-bloat.html">MCP tool bloat</a><a href="vs-mcp-compressor.html">vs mcp-compressor</a><a href="https://github.com/connorbless1990/token-disrespector">GitHub</a></nav>
+<h1>Cut your AI agent's token spend</h1>
+<p class="dim">Local-first. Runs on 127.0.0.1. MIT.</p>
+<h2>The problem</h2>
+<p>A coding agent resends its whole context every turn — the same file dumps, the same 90 KB of command output, over and over. Most of that payload is identical to the previous turn.</p>
+<h2>What token-disrespector does</h2>
+<p>It runs a proxy between your agent and the model. It finds the big blocks in each outgoing request, compresses each one with a compressor chosen for its content type, and replaces it with a short marker carrying a 12-character handle. The originals stay on disk. When the model actually needs one, it calls <code>tds_retrieve</code> and gets the exact original bytes back.</p>
+<h2>Install</h2>
+<pre>npm i -g token-disrespector
+tds proxy --port 8790
+tds stats</pre>
+<h2>What it measures</h2>
+<p><code>tds stats</code> reports requests, tokens in, tokens out, and percent saved — from your own traffic, not a benchmark.</p>
+<blockquote>In a controlled harness (three turns, a synthetic 90 KB log, a mock endpoint) 112,814 characters went in and 1,526 reached the model, with 96.7% of tokens saved. That is a ceiling, not a promise: a log-heavy workload chosen to be compressible. Prose and unique code compress far less.</blockquote>
+<h2>Design constraints</h2>
+<ul>
+<li>Binds to 127.0.0.1 only. Nothing leaves your machine.</li>
+<li>Fail-open: any error passes the request through unchanged.</li>
+<li>The model's answers are never rewritten — only the request is touched.</li>
+<li>The compressed form is byte-stable across turns, so the upstream KV cache stays warm.</li>
+</ul>
+<h2>Guides</h2>
+<ul>
+<li><a href="reduce-tokens-claude-code.html">Reduce token usage in Claude Code and other agents</a></li>
+<li><a href="prompt-cache-compression.html">Why compressing agent context breaks the prompt cache</a></li>
+<li><a href="mcp-tool-bloat.html">MCP tool bloat vs. request bloat</a></li>
+<li><a href="vs-mcp-compressor.html">token-disrespector vs mcp-compressor</a></li>
+</ul>
+<footer>token-disrespector is MIT licensed. Built by <a href="https://github.com/connorbless1990">Akshay Singh</a>. <a href="llms.txt">llms.txt</a></footer>
+</main></body></html>

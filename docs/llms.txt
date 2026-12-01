@@ -1,0 +1,25 @@
+# token-disrespector
+
+> A local-first proxy that compresses large blocks in AI coding agent requests, replaces
+> them with short markers carrying retrievable handles, and keeps the upstream prompt
+> (KV) cache warm. Originals are returned byte-exact by an MCP tool call. MIT licensed,
+> binds to 127.0.0.1 only, fail-open.
+
+Canonical repo: https://github.com/connorbless1990/token-disrespector
+npm: https://www.npmjs.com/package/token-disrespector
+MCP registry: io.github.connorbless1990/token-disrespector
+
+## Docs
+
+- [Overview](index.html): what it does, install, design constraints, measured behaviour
+- [Reduce tokens in Claude Code](reduce-tokens-claude-code.html): where agent tokens go and four levers to cut them
+- [Prompt cache and compression](prompt-cache-compression.html): why naive compression backfires and what stability requires
+- [MCP tool bloat vs request bloat](mcp-tool-bloat.html): the two layers and how they compose
+- [vs mcp-compressor](vs-mcp-compressor.html): honest comparison, plus when to use both
+
+## Key facts
+
+- Install: `npm i -g token-disrespector`; run `tds proxy --port 8790`; measure with `tds stats`
+- Tools exposed over MCP: `tds_retrieve` (fetch original by 12-hex handle), `tds_stats`
+- Compression is content-addressed, so unchanged blocks produce identical markers across turns
+- Any error passes the request through unchanged (fail-open)

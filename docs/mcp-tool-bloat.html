@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>MCP tool bloat vs. request bloat: two different token problems</title><meta name="description" content="MCP servers waste tokens on tool schemas; agents waste tokens on request content. They are different layers and need different fixes.">
+<link rel="stylesheet" href="_style.css">
+</head><body><main>
+<nav><a href="./">Home</a><a href="reduce-tokens-claude-code.html">Reduce tokens</a><a href="prompt-cache-compression.html">Prompt cache</a><a href="mcp-tool-bloat.html">MCP tool bloat</a><a href="vs-mcp-compressor.html">vs mcp-compressor</a><a href="https://github.com/connorbless1990/token-disrespector">GitHub</a></nav>
+<h1>MCP tool bloat vs. request bloat</h1>
+<p>There are two separate places an agent burns context, and conflating them leads to tools that solve half the problem.</p>
+<h2>Layer 1: the tool surface</h2>
+<p>An MCP server with dozens of tools sends every name, description, and JSON schema up front. Large servers can spend thousands of tokens before any work happens. Tools like <a href="https://github.com/atlassian-labs/mcp-compressor">mcp-compressor</a> attack this: the model sees a compressed surface, asks for a full schema only for the tool it selects.</p>
+<h2>Layer 2: the request body</h2>
+<p>Separately, the <em>content</em> flowing in the conversation — file reads, command output, diffs, search results — dominates. Shrinking the tool list does nothing for a 90 KB build log sitting in the next request.</p>
+<h2>They compose</h2>
+<p>These are complementary, not competing:</p>
+<table>
+<tr><th>Problem</th><th>Where it lives</th><th>Fix</th></tr>
+<tr><td>Tool schemas resent every turn</td><td>MCP layer</td><td>compressed tool surface</td></tr>
+<tr><td>Large content blocks resent every turn</td><td>Request body</td><td>content compression + retrievable handles</td></tr>
+</table>
+<p>token-disrespector works at the request-body layer, as an HTTP proxy, so it applies whether or not your client uses MCP at all.</p>
+<h2>Practical ordering</h2>
+<ol>
+<li>Truncate tool output at the source — free, highest value.</li>
+<li>Compress the tool surface if you run large MCP servers.</li>
+<li>Compress large request blocks if your sessions carry logs or big payloads.</li>
+</ol>
+<p><a href="./">What token-disrespector is →</a></p>
+<footer>token-disrespector is MIT licensed. Built by <a href="https://github.com/connorbless1990">Akshay Singh</a>. <a href="llms.txt">llms.txt</a></footer>
+</main></body></html>

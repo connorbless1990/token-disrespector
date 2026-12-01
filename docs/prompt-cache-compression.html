@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Why compressing agent context breaks the prompt cache</title><meta name="description" content="Naive context compression can cost more than it saves by invalidating the upstream KV cache. Here is the mechanism and what a stable compressed form requires.">
+<link rel="stylesheet" href="_style.css">
+</head><body><main>
+<nav><a href="./">Home</a><a href="reduce-tokens-claude-code.html">Reduce tokens</a><a href="prompt-cache-compression.html">Prompt cache</a><a href="mcp-tool-bloat.html">MCP tool bloat</a><a href="vs-mcp-compressor.html">vs mcp-compressor</a><a href="https://github.com/connorbless1990/token-disrespector">GitHub</a></nav>
+<h1>Why compressing agent context breaks the prompt cache</h1>
+<p>This is the part of context compression that is easy to get wrong, and most tools that compress agent requests get it wrong.</p>
+<h2>Providers cache your prefix</h2>
+<p>When you send a long request, your provider may cache the computed state of the prefix — the KV cache — and charge you less for the cached portion next time. The cache only hits if the prefix is <strong>byte-identical</strong> to what you sent before.</p>
+<h2>What naive compression does</h2>
+<p>Most compression is non-deterministic in small ways: a timestamp in a header, a summary that rephrases itself, a dictionary rebuilt per request. The compressed bytes change slightly every turn, the prefix no longer matches, the cache misses, and you pay full price for a smaller prompt.</p>
+<p>The result is the worst of both worlds: you spent CPU compressing, lost fidelity, and saved less money than doing nothing.</p>
+<h2>The requirement</h2>
+<blockquote>A compressed form has to be stable across turns. Same input block, same compressed bytes, every time.</blockquote>
+<p>That means the compressor must be deterministic and content-addressed: the marker for a given block is a hash of the block, so an unchanged block produces an unchanged marker forever.</p>
+<h2>How token-disrespector handles it</h2>
+<p>Compression is content-addressed. Each large block is hashed; the handle is derived from that hash; the same block always yields the same marker. Unchanged context stays byte-identical between turns, which keeps the upstream cache warm while still shrinking the request.</p>
+<p>Originals are never lost: <code>tds_retrieve</code> returns the exact bytes for any handle.</p>
+<pre>npm i -g token-disrespector
+tds proxy --port 8790</pre>
+<p><a href="./">Back to overview →</a></p>
+<footer>token-disrespector is MIT licensed. Built by <a href="https://github.com/connorbless1990">Akshay Singh</a>. <a href="llms.txt">llms.txt</a></footer>
+</main></body></html>

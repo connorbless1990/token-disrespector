@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>token-disrespector vs mcp-compressor</title><meta name="description" content="An honest comparison: mcp-compressor shrinks the MCP tool surface; token-disrespector shrinks large request content. Different layers, and they work together.">
+<link rel="stylesheet" href="_style.css">
+</head><body><main>
+<nav><a href="./">Home</a><a href="reduce-tokens-claude-code.html">Reduce tokens</a><a href="prompt-cache-compression.html">Prompt cache</a><a href="mcp-tool-bloat.html">MCP tool bloat</a><a href="vs-mcp-compressor.html">vs mcp-compressor</a><a href="https://github.com/connorbless1990/token-disrespector">GitHub</a></nav>
+<h1>token-disrespector vs mcp-compressor</h1>
+<p>These solve different problems and are best used together. Here is the honest breakdown.</p>
+<table>
+<tr><th></th><th>token-disrespector</th><th>mcp-compressor</th></tr>
+<tr><td>What it shrinks</td><td>Large blocks in the outgoing model request: logs, JSON, diffs, file reads</td><td>MCP tool names, descriptions and schemas</td></tr>
+<tr><td>Where it sits</td><td>HTTP proxy between agent and model</td><td>MCP proxy (CLI, Python, TS, Rust)</td></tr>
+<tr><td>Works without MCP</td><td>Yes</td><td>No — it is an MCP-layer tool</td></tr>
+<tr><td>Access to originals</td><td><code>tds_retrieve</code> returns exact bytes by handle</td><td>Schema fetched on demand; bounded responses recallable via <code>full=true</code></td></tr>
+<tr><td>Prompt-cache focus</td><td>Central: stable, content-addressed markers</td><td>Not its primary concern</td></tr>
+<tr><td>License</td><td>MIT</td><td>Check the repository</td></tr>
+</table>
+<h2>When you want mcp-compressor</h2>
+<p>Your agent loads several large MCP servers and the tool list alone eats context. It also offers bounded tool responses (<code>--shrinkfit</code>), which is genuinely useful for chatty tools.</p>
+<h2>When you want token-disrespector</h2>
+<p>Your requests carry large content blocks — build output, big files, long tool results — and you want them compressed without losing access to the originals, and without invalidating the prompt cache.</p>
+<h2>Using both</h2>
+<p>Compress the tool surface with mcp-compressor and the request body with token-disrespector. They operate at different layers and do not conflict.</p>
+<blockquote>If you only do one thing: truncate tool output before it reaches the agent. That beats both tools and costs nothing.</blockquote>
+<p><a href="./">Back to overview →</a></p>
+<footer>token-disrespector is MIT licensed. Built by <a href="https://github.com/connorbless1990">Akshay Singh</a>. <a href="llms.txt">llms.txt</a></footer>
+</main></body></html>

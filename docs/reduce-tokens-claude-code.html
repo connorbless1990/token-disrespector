@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>How to reduce token usage in Claude Code and other coding agents</title><meta name="description" content="Practical ways to cut token spend in AI coding agents: what actually drives request size, how to measure it, and when compression is worth it.">
+<link rel="stylesheet" href="_style.css">
+</head><body><main>
+<nav><a href="./">Home</a><a href="reduce-tokens-claude-code.html">Reduce tokens</a><a href="prompt-cache-compression.html">Prompt cache</a><a href="mcp-tool-bloat.html">MCP tool bloat</a><a href="vs-mcp-compressor.html">vs mcp-compressor</a><a href="https://github.com/connorbless1990/token-disrespector">GitHub</a></nav>
+<h1>How to reduce token usage in Claude Code and other coding agents</h1>
+<p>Most advice about token cost focuses on the model or the prompt. In practice, the biggest cost driver in agentic coding is simpler: <strong>the request is enormous, and most of it did not change since the last turn.</strong></p>
+<h2>Where the tokens actually go</h2>
+<p>Watch a single agent session and the pattern is consistent:</p>
+<ul>
+<li>file reads, repeated across turns</li>
+<li>command output — build logs, test runs, stack traces</li>
+<li>tool schemas and system instructions, resent every turn</li>
+<li>earlier assistant messages and their tool calls</li>
+</ul>
+<p>Only the last item is genuinely new each turn. Everything else is re-transmitted.</p>
+<h2>Measure before you optimize</h2>
+<p>You cannot fix what you have not counted. The first step is knowing your characters-in per request and your cache hit rate. If your provider bills cached input at a discount, a high hit rate means you are already doing better than the raw numbers suggest.</p>
+<h2>The four levers, weakest to strongest</h2>
+<ol>
+<li><strong>Ask for less.</strong> Narrower file reads, smaller test runs, fewer tools loaded. Cheap and effective, and it requires no tooling.</li>
+<li><strong>Truncate tool output at the source.</strong> <code>head</code>, <code>tail</code>, and <code>grep</code> before the output ever reaches the agent. This is the highest-value change most people never make.</li>
+<li><strong>Compress the request.</strong> Replace large blocks with compressed forms plus retrievable handles, so the model keeps access without carrying the bytes.</li>
+<li><strong>Cut turns.</strong> Rerunning a session to fix a typo re-sends everything. Batch your instructions.</li>
+</ol>
+<h2>Where compression fits</h2>
+<p>Compression helps when your requests contain large, structured, partially-redundant blocks: logs, JSON, diffs, search results. It helps much less on prose or on code the model has never seen, because there is less redundancy to exploit.</p>
+<blockquote>Be suspicious of any claimed percentage that does not state the workload. A 95% saving on a 90 KB log and a 10% saving on a mixed session are both true.</blockquote>
+<h2>Try it</h2>
+<pre>npm i -g token-disrespector
+tds proxy --port 8790
+# point your agent's base URL at http://127.0.0.1:8790
+tds stats    # see what your own traffic actually saved</pre>
+<p><a href="./">What token-disrespector is →</a></p>
+<footer>token-disrespector is MIT licensed. Built by <a href="https://github.com/connorbless1990">Akshay Singh</a>. <a href="llms.txt">llms.txt</a></footer>
+</main></body></html>
