@@ -7,7 +7,7 @@
 [![token-disrespector MCP server](https://glama.ai/mcp/servers/connorbless1990/token-disrespector/badges/score.svg)](https://glama.ai/mcp/servers/connorbless1990/token-disrespector)
 [![Node.js >= 20](https://img.shields.io/badge/node-%3E%3D20-brightgreen)](https://nodejs.org)
 [![runtime dependencies: 0](https://img.shields.io/badge/runtime%20dependencies-0-success)](package.json)
-[![tests: 189 passing](https://img.shields.io/badge/tests-189%20passing-brightgreen)](packages)
+[![tests: 190 passing](https://img.shields.io/badge/tests-190%20passing-brightgreen)](packages)
 
 ```bash
 npm i -g token-disrespector   # install (Node >= 20)
