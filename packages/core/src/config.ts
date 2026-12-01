@@ -65,7 +65,6 @@ export function resolveEngineConfig(
 
   const ccr: Partial<CcrConfig> = overrides.ccr ?? {};
   const budget: Partial<BudgetConfig> = overrides.budget ?? {};
-  const llm = overrides.llmSummarizer;
 
   return {
     minInputWords: overrides.minInputWords ?? envNum("TDS_MIN_INPUT_WORDS", 120),
@@ -75,7 +74,7 @@ export function resolveEngineConfig(
     protectedRegexes: (
       overrides.protectedPatterns ?? DEFAULT_PROTECTED_PATTERNS
     ).map((p) => new RegExp(p, "i")),
-    maxBlockChars: envNum("TDS_MAX_BLOCK_CHARS", 1_000_000),
+    maxBlockChars: overrides.maxBlockChars ?? envNum("TDS_MAX_BLOCK_CHARS", 1_000_000),
     ccr: {
       enabled: envBool("TDS_CCR", true) && ccr.enabled !== false,
       dir: ccr.dir ? path.resolve(ccr.dir) : path.join(defaultHome(), "cache"),
@@ -88,14 +87,5 @@ export function resolveEngineConfig(
       enabled: budget.enabled ?? envBool("TDS_BUDGET", false),
       tokenBudget: budget.tokenBudget ?? envNum("TDS_TOKEN_BUDGET", 120_000),
     },
-    llmSummarizer: llm
-      ? {
-          baseURL: llm.baseURL,
-          model: llm.model,
-          apiKey: llm.apiKey ?? env[llm.apiKeyEnv ?? ""] ?? "",
-          maxTokens: llm.maxTokens ?? 400,
-          timeoutMs: llm.timeoutMs ?? 15_000,
-        }
-      : undefined,
   };
 }

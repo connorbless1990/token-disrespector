@@ -1,7 +1,10 @@
 /**
- * Corpus tests: each compressor must (a) achieve a minimum ratio on the
- * deterministic fixtures and (b) preserve the preservation contract
+ * Corpus tests: each lean birth compressor must (a) achieve a minimum ratio
+ * on the deterministic fixtures and (b) preserve the preservation contract
  * (FATAL lines, file:line references, signatures, keys/structure).
+ *
+ * v2 removed the v1 html/tabular/config/text compressors — those content
+ * classes now pass through at birth (Phase B eviction reclaims them later).
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -9,15 +12,11 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import {
   CodeCompressor,
-  ConfigCrusher,
   ContentRouter,
   DiffCrusher,
-  HtmlExtractor,
   JsonCrusher,
   LogCrusher,
   SearchCrusher,
-  TabularCrusher,
-  TextCompressor,
 } from "../src/index.ts";
 
 const corpus = (name: string): string =>
@@ -78,7 +77,6 @@ test("diff: ≥40%; whole files keep every hunk + change line, reduced files kee
   assert.ok(ratio(inText, out) >= 0.4, `ratio ${ratio(inText, out).toFixed(3)}`);
   const isChange = (l: string) =>
     (/^\+/.test(l) && !l.startsWith("+++")) || (/^-/.test(l) && !l.startsWith("---"));
-  // Split input into per-file sections and compare per output section.
   const splitFiles = (text: string) => {
     const sections = new Map<string, string[]>();
     let cur = "";
@@ -97,7 +95,6 @@ test("diff: ≥40%; whole files keep every hunk + change line, reduced files kee
     const outLines = outFiles.get(name);
     if (!outLines) continue; // file reduced to nothing? must not happen
     if (outLines.some((l) => l.startsWith("@@ "))) {
-      // kept whole: every hunk header and change line survives
       const inHunks = inLines.filter((l) => l.startsWith("@@ ")).length;
       const outHunks = outLines.filter((l) => l.startsWith("@@ ")).length;
       assert.equal(outHunks, inHunks, `${name}: hunk headers`);
@@ -107,61 +104,9 @@ test("diff: ≥40%; whole files keep every hunk + change line, reduced files kee
         `${name}: change lines`
       );
     } else {
-      // reduced: header + change tally survive
       assert.ok(outLines.some((l) => l.includes("[tds:") && /changed line/.test(l)), `${name}: tally`);
     }
   }
-});
-
-test("html: ≥60%; visible text survives, scripts/styles gone", () => {
-  const c = new HtmlExtractor();
-  const inText = corpus("page.html");
-  const out = c.compress(inText, NO_CTX);
-  assert.ok(out, "must compress");
-  assert.ok(ratio(inText, out) >= 0.6, `ratio ${ratio(inText, out).toFixed(3)}`);
-  assert.ok(out!.includes("Release 1.4.2"));
-  assert.ok(out!.includes("GITHUB_COPILOT_ENTERPRISE_URL"));
-  assert.ok(!out!.includes("console.log"));
-  assert.ok(!out!.includes("font:14px"));
-});
-
-test("config: ≥40%; every key/value survives", () => {
-  const c = new ConfigCrusher();
-  const inText = corpus("config.yaml");
-  const out = c.compress(inText, NO_CTX);
-  assert.ok(out, "must compress");
-  assert.ok(ratio(inText, out) >= 0.4, `ratio ${ratio(inText, out).toFixed(3)}`);
-  for (const line of inText.split("\n")) {
-    if (line.match(/^\s*[\w.$-]+:.*\S/)) assert.ok(out!.includes(line.trim()), `key line lost: ${line.trim()}`);
-  }
-});
-
-test("tabular: ≥70%; all data values survive in the JSON form", () => {
-  const c = new TabularCrusher();
-  const inText = corpus("metrics.csv");
-  const out = c.compress(inText, NO_CTX);
-  assert.ok(out, "must compress");
-  assert.ok(ratio(inText, out) >= 0.7, `ratio ${ratio(inText, out).toFixed(3)}`);
-  const parsed = JSON.parse(out!.split("\n[tds:")[0]);
-  // Statistical row dropping is the documented SmartCrusher bridge behavior:
-  // boundary rows always survive, distinct data rows may be sampled down.
-  // The fixture's numeric columns are uniform distributions, so the 2σ outlier
-  // rule keeps only the 10 boundary rows — assert the boundary floor, not a count.
-  assert.ok(parsed.rows.length >= 10, `boundary rows survive: ${parsed.rows.length}`);
-  assert.ok(parsed.rows.length <= 150, "never more rows than the source");
-  assert.ok(JSON.stringify(parsed.rows).includes("req_1000"));
-  assert.match(out!, /\d+ of \d+ array items/, "dropped rows must be noted");
-});
-
-test("text: ≥50%; first and last paragraphs survive", () => {
-  const c = new TextCompressor();
-  const inText = corpus("prose.md");
-  const out = c.compress(inText, NO_CTX);
-  assert.ok(out, "must compress");
-  assert.ok(ratio(inText, out) >= 0.5, `ratio ${ratio(inText, out).toFixed(3)}`);
-  const paras = inText.split("\n\n");
-  assert.ok(out!.includes(paras[0].slice(0, 60)), "first paragraph head must survive");
-  assert.ok(out!.includes(paras[paras.length - 1].slice(0, 60)), "last paragraph head must survive");
 });
 
 test("code: ≥25%; imports and signatures survive, dup runs collapsed", () => {
@@ -178,11 +123,10 @@ test("code: ≥25%; imports and signatures survive, dup runs collapsed", () => {
   assert.ok(dupRuns < inDupRuns, `dup run must collapse: ${inDupRuns} → ${dupRuns}`);
 });
 
-test("router: every corpus file routes to a compressor that wins", () => {
+test("router: every retained corpus file routes to a compressor that wins", () => {
   const router = ContentRouter.create();
   const files = [
-    "json-api-results.json", "build-log.txt", "ripgrep.txt", "multi.diff",
-    "page.html", "config.yaml", "metrics.csv", "prose.md", "code.ts",
+    "json-api-results.json", "build-log.txt", "ripgrep.txt", "multi.diff", "code.ts",
   ];
   for (const f of files) {
     const text = corpus(f);
@@ -199,8 +143,7 @@ test("router: every corpus file routes to a compressor that wins", () => {
 test("invariants: no compressor may grow its input (I3)", () => {
   const router = ContentRouter.create();
   const corpusFiles = [
-    "json-api-results.json", "build-log.txt", "ripgrep.txt", "multi.diff",
-    "page.html", "config.yaml", "metrics.csv", "prose.md", "code.ts",
+    "json-api-results.json", "build-log.txt", "ripgrep.txt", "multi.diff", "code.ts",
   ];
   const nasty = [
     "", "short", "x".repeat(100), "{}", "[]",

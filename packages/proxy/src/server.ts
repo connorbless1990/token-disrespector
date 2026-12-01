@@ -2,25 +2,21 @@
  * The tds proxy: a loopback reverse proxy that compresses LLM request
  * bodies on the way out and passes everything else through unmodified.
  *
- *   copilot CLI ──env COPILOT_API_URL──▶ 127.0.0.1:8788 ──▶ api.githubcopilot.com
- *                                          │ compress the live zone (engine)
- *                                          │ forward Authorization verbatim
- *                                          └ stream SSE responses back unbuffered
+ * v2 (Milestone 1): a multi-protocol proxy — OpenAI (/chat/completions,
+ * /responses), Anthropic (/v1/messages), and Gemini (generateContent /
+ * streamGenerateContent) are decoded into a CanonicalRequest, passed through
+ * the birth-only engine, and encoded back. A zero-buffering SSE usage tee
+ * taps upstream responses for usage telemetry without adding latency.
  *
- * Routes (spec):
- *   POST /chat/completions, /v1/chat/completions, /responses → compress
- *   /p/<project>/<path>                                       → project attribution; prefix stripped before forwarding
- *   GET  /health                                              → status JSON
- *   everything else                                            → byte-transparent passthrough
- *
- * Safety: the engine's invariants apply (I1–I10); any failure at any step
- * degrades to forwarding the original request bytes (I5 at the proxy layer).
+ * Safety (I5): any parse/engine/encode/tee error forwards the exact original
+ * request bytes; inbound bodies > maxBodyBytes stream through unbuffered.
  */
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { PassThrough, Readable } from "node:stream";
 import type { ReadableStream } from "node:stream/web";
 import { Engine, resolveEngineConfig, type EngineConfig } from "@token-disrespector/core";
-import { compressibleRoute, applyBody, parseBody } from "./normalize.ts";
+import type { UsageTelemetry } from "@token-disrespector/core";
+import { selectRoute, type DecodeContext, type UsageTeeMeta } from "./adapters/index.ts";
 import { resolveUpstreamBase, type UpstreamEnv } from "./upstream.ts";
 import { StatsWriter, type RequestStats } from "./stats.ts";
 
@@ -37,12 +33,14 @@ export interface ProxyOptions {
   env?: UpstreamEnv;
   /** Engine config overrides (ccr/budget/…). */
   config?: Partial<EngineConfig>;
-  /** Injected engine (tests use a temp CCR dir). One engine per proxy ⇒ one process-wide SessionRegistry. */
+  /** Injected engine (tests use a temp CCR dir). One engine per proxy. */
   engine?: Engine;
   /** Injected stats writer (tests use a temp dir). */
   stats?: StatsWriter;
   /** Max request body size buffered for compression. Default 32 MiB; larger bodies pass through. */
   maxBodyBytes?: number;
+  /** Optional upstream usage-telemetry sink (Milestone 2 feeds the cache model). */
+  onUsage?: (usage: UsageTelemetry) => void;
 }
 
 export interface RunningProxy {
@@ -67,6 +65,7 @@ export async function startProxy(options: ProxyOptions = {}): Promise<RunningPro
   const engine = options.engine ?? new Engine(resolveEngineConfig(options.config ?? {}, env));
   const stats = options.stats ?? new StatsWriter(undefined, env.TDS_HOME);
   const maxBodyBytes = options.maxBodyBytes ?? 32 * 1024 * 1024;
+  const onUsage = options.onUsage ?? (() => {});
 
   const server = createServer(async (req, res) => {
     try {
@@ -93,9 +92,8 @@ export async function startProxy(options: ProxyOptions = {}): Promise<RunningPro
     let project = "default";
     let path = url.pathname;
 
-    // /p/<project>/<rest> — project attribution rides the path, because the
-    // Copilot CLI cannot send custom headers. Strip the first segment; the
-    // rest is what the upstream expects to see.
+    // /p/<project>/<rest> — project attribution rides the path. Strip the
+    // first segment; the rest is what the upstream expects to see.
     const pMatch = /^\/p\/([^/]+)(\/.*)?$/.exec(path);
     if (pMatch) {
       project = decodeURIComponent(pMatch[1]);
@@ -110,9 +108,10 @@ export async function startProxy(options: ProxyOptions = {}): Promise<RunningPro
           version: PROXY_VERSION,
           ok: true,
           upstreamBase,
-          ccr: engine.config.ccr.enabled,
+          profileConfig: "auto",
+          ccr: { enabled: engine.config.ccr.enabled, dir: engine.config.ccr.dir },
           budget: engine.config.budget.enabled,
-          sessions: engine.sessionRegistry.size,
+          sessions: 0,
         })
       );
       return;
@@ -122,35 +121,54 @@ export async function startProxy(options: ProxyOptions = {}): Promise<RunningPro
     const body = inbound.kind === "buffer" ? inbound.buf : null;
     const search = url.search;
 
-    // --- Compression (only the LLM routes; anything else is byte-transparent)
+    // --- Adapter dispatch + compression (only matched LLM routes)
+    const route = req.method === "POST" ? selectRoute(req.method, path) : null;
     let forwardBody: Buffer | null = body;
     let statsRow: RequestStats | null = null;
+    let adapter = route?.adapter ?? null;
+    let teeMeta: UsageTeeMeta | null = null;
 
-    const route = req.method === "POST" ? compressibleRoute(path) : null;
-    // A body over maxBodyBytes (inbound.kind === "oversized") is not parsed
-    // at all — compression is skipped and it streams through verbatim (I5).
+    // A body over maxBodyBytes is not parsed at all — it streams through
+    // verbatim (I5). Otherwise parse + decode + process + encode.
     if (route && body !== null && body.length > 0) {
       try {
         const parsed = JSON.parse(body.toString("utf8")) as Record<string, unknown>;
-        const normalized = parseBody(parsed, route);
-        if (normalized) {
-          // The engine auto-extracts referenced paths from the latest user
-          // message; no extra options needed from the proxy.
-          const result = await engine.compress(normalized.messagePairs.map((p) => p.message));
-          if (applyBody(normalized, result.messages) > 0) {
-            forwardBody = Buffer.from(JSON.stringify(parsed), "utf8");
+        const ctx: DecodeContext = {
+          path,
+          upstreamHost: upstreamHostOf(upstreamBase),
+          match: route.match,
+          receivedAtMs: started,
+        };
+        const decoded = route.adapter.decode(parsed, ctx);
+        if (decoded) {
+          const out = await engine.process(decoded);
+          // Zero-mutation fast path: forward the EXACT original Buffer (no
+          // re-serialization) when the engine made no change — and honor the
+          // adapter's own `changed` flag when it did mutate.
+          if (out.mutated) {
+            const encoded = route.adapter.encode(decoded, parsed);
+            forwardBody = encoded.changed ? Buffer.from(JSON.stringify(encoded.body), "utf8") : body;
+          } else {
+            forwardBody = body;
           }
-          const model = typeof parsed.model === "string" ? parsed.model : "";
+          teeMeta = {
+            provider: decoded.provider,
+            model: decoded.model,
+            protocol: decoded.protocol,
+            estimatedInputTokens: out.tokensAfter,
+            startedAtMs: started,
+            contentType: "",
+          };
           statsRow = {
             ts: new Date().toISOString(),
             project,
-            model,
+            model: decoded.model,
             path,
-            tokensBefore: result.tokensBefore,
-            tokensAfter: result.tokensAfter,
-            tokensSaved: result.tokensSaved,
-            transforms: result.transforms.map((t) => `${t.transform}:${t.type}`),
-            ccrStored: result.ccrStored,
+            tokensBefore: out.tokensBefore,
+            tokensAfter: out.tokensAfter,
+            tokensSaved: out.tokensSaved,
+            transforms: out.transforms.map((t) => `${t.transform}:${t.type}`),
+            ccrStored: out.ccrStored,
             ms: Date.now() - started,
           };
         }
@@ -181,23 +199,17 @@ export async function startProxy(options: ProxyOptions = {}): Promise<RunningPro
     for (const [k, v] of Object.entries(req.headers)) {
       if (v === undefined) continue;
       if (CLIENT_HEADERS.has(k)) continue;
-      // Authorization is forwarded VERBATIM (native auth and PAT modes both
-      // work upstream; we never rewrite credentials).
       headers[k] = Array.isArray(v) ? v.join(", ") : v;
     }
 
-    // Oversized inbound (headroom's body-limit bypass, node-flavored): the
-    // request is still LIVE when readBody resolves (it switched modes the
-    // moment the limit was crossed, before the client finished sending), so
-    // streaming `inbound.pass` to the upstream delivers every remaining
-    // byte in order — the proxy never buffers, and never fails, a body it
-    // chose not to parse (I5).
+    // Oversized inbound: stream the live PassThrough to upstream (I5).
     let streamBody: ReadableStream | undefined;
     if (inbound.kind === "oversized" && (req.method === "POST" || req.method === "PUT")) {
       streamBody = Readable.toWeb(inbound.pass) as ReadableStream;
     }
 
     const upstreamUrl = `${upstreamBase}${path === "/" ? "" : path}${search}`;
+    const dispatchAt = Date.now();
     let upstream: Response;
     try {
       upstream = await fetch(upstreamUrl, {
@@ -223,8 +235,17 @@ export async function startProxy(options: ProxyOptions = {}): Promise<RunningPro
     }
 
     if (upstream.body) {
-      // Stream back unbuffered — v1 never modifies responses.
-      const nodeStream = Readable.fromWeb(upstream.body as ReadableStream);
+      const contentType = upstream.headers.get("content-type") ?? "";
+      let nodeStream = Readable.fromWeb(upstream.body as ReadableStream);
+      // Attach an error listener to the RAW upstream stream BEFORE piping into
+      // the tee, so upstream stream errors can never be unhandled (I5).
+      nodeStream.on("error", () => {});
+      // Attach the zero-buffering usage tee on LLM responses (SSE or JSON).
+      if (adapter && teeMeta && (contentType.includes("text/event-stream") || contentType.includes("application/json"))) {
+        const meta: UsageTeeMeta = { ...teeMeta, startedAtMs: dispatchAt, contentType };
+        const tee = adapter.createUsageTee(meta, { onUsage });
+        nodeStream = nodeStream.pipe(tee);
+      }
       await new Promise<void>((resolve) => {
         nodeStream.on("error", () => resolve());
         res.on("finish", resolve);
@@ -253,17 +274,21 @@ export async function startProxy(options: ProxyOptions = {}): Promise<RunningPro
   };
 }
 
+function upstreamHostOf(upstreamBase: string): string {
+  try {
+    return new URL(upstreamBase).host;
+  } catch {
+    return upstreamBase;
+  }
+}
+
 /**
  * Read the request body up to `maxBytes`.
  *
  * A body LARGER than the limit is not an error (I5 — the proxy must never
  * fail a request because of its own size budget). The moment the running
- * size crosses the limit the reader switches to streaming mode: it resolves
- * EARLY with a live PassThrough that receives the pre-consumed chunks plus
- * every byte from that point on (backpressure-aware). The client is still
- * sending, so the remaining body flows into `pass` as it arrives and
- * `pass` ends exactly when the request ends — the caller can hand
- * `Readable.toWeb(pass)` straight to the upstream.
+ * size crosses the limit the reader switches to streaming mode and resolves
+ * EARLY with a live PassThrough.
  */
 export type InboundBody =
   | { kind: "buffer"; buf: Buffer }
@@ -276,7 +301,6 @@ function readBody(req: IncomingMessage, maxBytes: number): Promise<InboundBody> 
     let pass: PassThrough | null = null;
     req.on("data", (c: Buffer) => {
       if (pass) {
-        // Streaming mode: forward everything; let backpressure reach the socket.
         if (!pass.write(c)) {
           req.pause();
           pass.once("drain", () => req.resume());
@@ -285,10 +309,9 @@ function readBody(req: IncomingMessage, maxBytes: number): Promise<InboundBody> 
       }
       size += c.length;
       if (size > maxBytes) {
-        // Crossed the limit: switch modes NOW, mid-body, and resolve early.
         pass = new PassThrough();
         for (const ch of chunks) pass.write(ch);
-        pass.write(c); // the flipping chunk itself — it must not be dropped
+        pass.write(c);
         resolve({ kind: "oversized", pass });
         return;
       }

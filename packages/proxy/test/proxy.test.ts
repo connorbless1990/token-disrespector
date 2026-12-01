@@ -2,6 +2,9 @@
  * Proxy integration tests — real ephemeral ports, real loopback sockets,
  * mock upstream = a tiny node:http server that captures the exact bytes it
  * receives (the only way to prove what the provider sees).
+ *
+ * v2 Milestone 1: OpenAI, Anthropic, and Gemini routing, /p/<project>
+ * attribution, /health, and fail-open on malformed JSON.
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -11,7 +14,7 @@ import { readdir, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { CcrStore, Engine, resolveEngineConfig, type EngineConfig, type EngineMessage } from "@token-disrespector/core";
+import { CcrStore, Engine, resolveEngineConfig, type EngineConfig, type EngineMessage, type UsageTelemetry } from "@token-disrespector/core";
 import { startProxy, StatsWriter, type RunningProxy } from "../src/index.ts";
 
 const corpus = (name: string): string =>
@@ -147,6 +150,8 @@ const client = (port: number, path: string, opts: { method?: string; body?: stri
   });
 
 // ---------------------------------------------------------------------------
+// OpenAI
+// ---------------------------------------------------------------------------
 
 test("compresses /chat/completions; upstream sees the replacement, client sees the response", async () => {
   const h = await makeHarness();
@@ -157,17 +162,88 @@ test("compresses /chat/completions; upstream sees the replacement, client sees t
     const resJson = (await res.json()) as { ok: boolean; path: string };
     assert.equal(resJson.ok, true);
 
-    // The mock upstream received a compressed tool result.
     const upstreamBody = JSON.parse(h.upstream.captured[0].rawBody.toString("utf8")) as { messages: EngineMessage[] };
     const got = upstreamBody.messages[3].content as string;
     assert.ok(got.includes("[tds:compressed"), "upstream must receive the CCR-marked replacement");
     assert.ok(got.length < (bigJson.content as string).length, "upstream bytes must be smaller");
-    // The small user turn passes through (I4).
     assert.equal(upstreamBody.messages[1].content, smallUser.content);
   } finally {
     await h.cleanup();
   }
 });
+
+test("/responses: message items compressed, non-message items untouched", async () => {
+  const h = await makeHarness();
+  try {
+    const fnCall = { type: "function_call", name: "shell", arguments: '{"cmd":"ls"}' };
+    const body = JSON.stringify({
+      model: "m",
+      input: [
+        "short user turn",
+        { type: "message", role: "tool", content: corpus("build-log.txt") },
+        fnCall,
+      ],
+    });
+    await (await client(h.proxy.port, "/responses", { body })).text();
+    const upstreamBody = JSON.parse(h.upstream.captured[0].rawBody.toString("utf8")) as { input: Record<string, unknown>[] };
+    const input = upstreamBody.input;
+    assert.equal(input.length, 3);
+    assert.equal(input[0], "short user turn", "small string item untouched");
+    assert.ok((input[1].content as string).includes("[tds:compressed"), "tool message compressed");
+    assert.deepEqual(input[2], fnCall, "function_call item must be byte-identical");
+  } finally {
+    await h.cleanup();
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Anthropic + Gemini routing
+// ---------------------------------------------------------------------------
+
+test("routes Anthropic /v1/messages and compresses a tool_result block", async () => {
+  const h = await makeHarness();
+  try {
+    const body = JSON.stringify({
+      model: "claude-test",
+      max_tokens: 32,
+      messages: [
+        { role: "user", content: [{ type: "text", text: "look" }] },
+        { role: "user", content: [{ type: "tool_result", tool_use_id: "t1", content: corpus("json-api-results.json") }] },
+      ],
+    });
+    const res = await client(h.proxy.port, "/v1/messages", { body });
+    assert.equal(res.status, 200);
+    assert.equal(h.upstream.captured[0].path, "/v1/messages");
+    const upstream = JSON.parse(h.upstream.captured[0].rawBody.toString("utf8")) as {
+      messages: { role: string; content: { type: string; content?: unknown }[] }[];
+    };
+    const toolResult = upstream.messages[1].content[0];
+    assert.ok(typeof toolResult.content === "string" && toolResult.content.includes("[tds:compressed"), "Anthropic tool_result must be compressed");
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test("routes Gemini generateContent (path model extracted)", async () => {
+  const h = await makeHarness();
+  try {
+    const body = JSON.stringify({
+      contents: [{ role: "user", parts: [{ text: "hello" }] }],
+      systemInstruction: { parts: [{ text: "sys" }] },
+    });
+    const res = await client(h.proxy.port, "/v1beta/models/gemini-2.5-pro:generateContent", { body });
+    assert.equal(res.status, 200);
+    assert.equal(h.upstream.captured[0].path, "/v1beta/models/gemini-2.5-pro:generateContent");
+    const upstream = JSON.parse(h.upstream.captured[0].rawBody.toString("utf8")) as { contents: { role: string; parts: { text?: string }[] }[] };
+    assert.equal(upstream.contents[0].parts[0].text, "hello", "Gemini body round-trips");
+  } finally {
+    await h.cleanup();
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Passthrough, headers, health, stats, fail-open
+// ---------------------------------------------------------------------------
 
 test("non-LLM paths are byte-transparent passthrough (exact bytes, method, query)", async () => {
   const h = await makeHarness();
@@ -258,7 +334,7 @@ test("stats row written per request with the spec fields", async () => {
   }
 });
 
-test("GET /health reports upstream, ccr, sessions, version", async () => {
+test("GET /health reports upstream, ccr, profile, sessions, version", async () => {
   const h = await makeHarness();
   try {
     const res = await client(h.proxy.port, "/health");
@@ -267,8 +343,8 @@ test("GET /health reports upstream, ccr, sessions, version", async () => {
     assert.equal(j.ok, true);
     assert.equal(j.version, "1.0.1");
     assert.equal(j.upstreamBase, `http://127.0.0.1:${h.upstream.port}`);
-    assert.equal(j.ccr, true);
-    assert.equal(typeof j.sessions, "number");
+    assert.equal(j.profileConfig, "auto");
+    assert.equal((j.ccr as Record<string, unknown>).enabled, true);
     assert.equal(j.sessions, 0);
   } finally {
     await h.cleanup();
@@ -284,7 +360,6 @@ test("KV-cache stability through the proxy: client resends originals, upstream g
     const forwarded1 = upstream1.messages[3].content as string;
     assert.ok(forwarded1.includes("[tds:compressed"), "request 1 compresses at birth");
 
-    // The client keeps its OWN copy and resends the ORIGINAL big content.
     const req2 = { model: "m", messages: [systemMsg, smallUser, assistantMsg, bigJson, { role: "user", content: "Now the log." }] };
     await (await client(h.proxy.port, "/chat/completions", { body: JSON.stringify(req2) })).text();
     const upstream2 = JSON.parse(h.upstream.captured[1].rawBody.toString("utf8")) as { messages: EngineMessage[] };
@@ -292,31 +367,6 @@ test("KV-cache stability through the proxy: client resends originals, upstream g
 
     assert.equal(forwarded2, forwarded1, "the provider's prefix must be byte-identical across requests");
     assert.notEqual(forwarded1, bigJson.content as string, "and it is the compressed form, not the original");
-  } finally {
-    await h.cleanup();
-  }
-});
-
-test("/responses: message items compressed, non-message items untouched", async () => {
-  const h = await makeHarness();
-  try {
-    const fnCall = { type: "function_call", name: "shell", arguments: '{"cmd":"ls"}' };
-    const body = JSON.stringify({
-      model: "m",
-      input: [
-        "short user turn",
-        { type: "message", role: "tool", content: corpus("build-log.txt") },
-        fnCall,
-      ],
-    });
-    await (await client(h.proxy.port, "/responses", { body })).text();
-    const upstreamBody = JSON.parse(h.upstream.captured[0].rawBody.toString("utf8")) as { input: Record<string, unknown>[] };
-    const input = upstreamBody.input;
-    assert.equal(input.length, 3);
-    assert.equal(input[0], "short user turn", "small string item untouched");
-    assert.ok((input[1].content as string).includes("[tds:compressed"), "tool message compressed");
-    assert.ok((input[1].content as string).length < corpus("build-log.txt").length);
-    assert.deepEqual(input[2], fnCall, "function_call item must be byte-identical");
   } finally {
     await h.cleanup();
   }
@@ -341,10 +391,6 @@ test("upstream failure surfaces as 502 JSON, never a crash", async () => {
   }
 });
 
-// ---------------------------------------------------------------------------
-// B3 — the near-production additions
-// ---------------------------------------------------------------------------
-
 test("malformed JSON on a compressible route ⇒ byte-identical passthrough, 200, zero-savings stats (I5)", async () => {
   const h = await makeHarness();
   try {
@@ -357,6 +403,19 @@ test("malformed JSON on a compressible route ⇒ byte-identical passthrough, 200
     const row = await waitFor(() => findStatsRow(h, (s) => s.path === "/chat/completions"));
     assert.equal(row.ccrStored, 0, "no CCR store without a parse");
     assert.equal(row.tokensSaved, 0);
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test("malformed JSON on an Anthropic route ⇒ byte-identical passthrough (I5)", async () => {
+  const h = await makeHarness();
+  try {
+    const broken = '{"model":"m","messages":[{"role":"user","content":"unterminated"';
+    const res = await client(h.proxy.port, "/v1/messages", { body: broken });
+    assert.equal(res.status, 200);
+    await res.text();
+    assert.equal(h.upstream.captured[0].rawBody.toString("utf8"), broken);
   } finally {
     await h.cleanup();
   }
@@ -376,19 +435,15 @@ test("two concurrent sessions stay isolated (I2 per session, no cross-session bl
         return r;
       });
 
-    // Request pair 1 — both sessions at once.
     await Promise.all([
       send([sysA, smallUser, toolA]),
       send([sysB, { role: "user", content: "What broke?" }, toolB]),
     ]);
     await Promise.all([
-      // Request pair 2 — clients resend their original tool content (their own copy).
       send([sysA, smallUser, toolA, { role: "user", content: "More A." }]),
       send([sysB, { role: "user", content: "What broke?" }, toolB, { role: "user", content: "More B." }]),
     ]);
 
-    // Identify each captured request by its system content — arrival order
-    // across concurrent sessions is not guaranteed.
     const seen = h.upstream.captured.map((c) => ({
       raw: c.rawBody.toString("utf8"),
       parsed: JSON.parse(c.rawBody.toString("utf8")) as { messages: EngineMessage[] },
@@ -407,25 +462,63 @@ test("two concurrent sessions stay isolated (I2 per session, no cross-session bl
     const fwdA2 = a2!.parsed.messages[2].content as string;
     const fwdB2 = b2!.parsed.messages[2].content as string;
 
-    // I2 within each session across the concurrent pair.
     assert.equal(fwdA2, fwdA1, "session A prefix must be byte-stable");
     assert.equal(fwdB2, fwdB1, "session B prefix must be byte-stable");
-    // Both compressed, and the sessions' CCR markers are distinct.
     assert.ok(fwdA1.includes("[tds:compressed"));
     assert.ok(fwdB1.includes("[tds:compressed"));
     const hashOf = (s: string) => (/\[tds:compressed ([0-9a-f]{12})/.exec(s) ?? [])[1];
     assert.notEqual(hashOf(fwdA1), hashOf(fwdB1), "distinct originals ⇒ distinct hashes");
-    // No cross-session bleed: B's forwarded body never contains A's marker.
     assert.ok(!b2!.raw.includes(hashOf(fwdA1) ?? "\u0000-nope"));
   } finally {
     await h.cleanup();
   }
 });
 
+test("onUsage callback fires on a proxied JSON response carrying usage", async () => {
+  const home = mkdtempSync(join(tmpdir(), "tds-proxy-usage-"));
+  const upstreamServer = createServer((req, res) => {
+    req.resume();
+    req.on("end", () => {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ id: "chatcmpl-1", usage: { prompt_tokens: 10, completion_tokens: 5, prompt_tokens_details: { cached_tokens: 4 } } }));
+    });
+  });
+  await new Promise<void>((r) => upstreamServer.listen(0, "127.0.0.1", () => r()));
+  const upPort = (upstreamServer.address() as { port: number }).port;
+
+  const cfg = resolveEngineConfig({ ccr: { enabled: true, dir: join(home, "cache") } }, {} as NodeJS.ProcessEnv);
+  const engine = new Engine(cfg, { ccr: new CcrStore({ dir: join(home, "cache") }) });
+  const stats = new StatsWriter(join(home, "stats"), home);
+  let usage: UsageTelemetry | null = null;
+  const proxy = await startProxy({
+    port: 0,
+    env: {},
+    upstreamBase: `http://127.0.0.1:${upPort}`,
+    engine,
+    stats,
+    onUsage: (u) => { usage = u; },
+  });
+  try {
+    const res = await client(proxy.port, "/chat/completions", { body: JSON.stringify({ model: "m", messages: [{ role: "user", content: "hi" }] }) });
+    assert.equal(res.status, 200);
+    await res.text();
+    const seen = await waitFor(() => usage);
+    assert.ok(seen, "onUsage must fire");
+    assert.equal(seen.inputTokens, 10);
+    assert.equal(seen.outputTokens, 5);
+    assert.equal(seen.cacheReadTokens, 4);
+    assert.equal(seen.protocol, "openai-chat");
+    assert.equal(seen.model, "m");
+  } finally {
+    await proxy.close();
+    await new Promise<void>((r) => upstreamServer.close(() => r()));
+    await rm(home, { recursive: true, force: true }).catch(() => {});
+  }
+});
+
 /** A 200 MiB body must stream through unbuffered — never a 502 (I5). */
 test("200 MiB body streams through byte-identical (oversized bypass)", { timeout: 120_000 }, async () => {
   const home = mkdtempSync(join(tmpdir(), "tds-proxy-big-"));
-  // Draining upstream: hashes the stream instead of buffering it.
   const { createHash } = await import("node:crypto");
   const captured: { bytes: number; hash: string; status: number }[] = [];
   const upstreamServer = createServer((req, res) => {

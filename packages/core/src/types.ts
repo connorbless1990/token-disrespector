@@ -1,9 +1,9 @@
 /**
  * Shared vocabulary for the tds compression engine.
  *
- * The wire vocabulary is deliberately OpenAI-compatible (what the Copilot API
- * speaks): messages with string or part-array content. Normalization of other
- * wire shapes (Anthropic /responses) happens upstream of the engine.
+ * The engine speaks OpenAI-compatible chat-completions messages (string or
+ * part-array content). Wire-neutral conversation types live in `ir.ts`; the
+ * protocol adapters decode/encode between wire shapes and `CanonicalRequest`.
  */
 import type { WrapperSpec } from "./unwrap.ts";
 
@@ -33,10 +33,6 @@ export type ContentType =
   | "log"
   | "search"
   | "diff"
-  | "tabular"
-  | "config"
-  | "html"
-  | "fragment"
   | "text";
 
 /** Context available to a compressor for one text block. */
@@ -140,10 +136,17 @@ export interface CcrConfig {
   maxEntries?: number;
 }
 
-/** Token-budget (aggressive history) settings. */
+/**
+ * Token-budget (aggressive history) settings.
+ *
+ * Kept for backward compatibility with the v1 CLI/e2e surface during
+ * Milestone 1. The v2 lifecycle engine (Milestone 2) replaces budget-driven
+ * history compression with atomic epoch rebasing; until then the field
+ * resolves but does not alter the birth-only pass.
+ */
 export interface BudgetConfig {
   enabled: boolean;
-  /** Target input-token ceiling for a request; compression of older zones begins above it. */
+  /** Target input-token ceiling for a request. */
   tokenBudget?: number;
 }
 
@@ -155,28 +158,13 @@ export interface EngineConfig {
   protectedRoles: readonly string[];
   /**
    * Content patterns (regex source) that mark a block protected: matched
-   * blocks pass through regardless of type. v1 default: approval/plan markers.
+   * blocks pass through regardless of type. Default: approval/plan markers.
    */
   protectedPatterns: readonly string[];
   /** Max characters of one text block routed through a compressor. Larger passes through. Default 1_000_000. */
   maxBlockChars: number;
   ccr: CcrConfig;
   budget: BudgetConfig;
-  /**
-   * Optional LLM summarizer for prose (off by default — deterministic-first
-   * keeps zero extra model calls on resource-constrained local setups).
-   */
-  llmSummarizer?: {
-    baseURL: string;
-    model: string;
-    apiKey?: string;
-    /** Name of an env var to read the API key from (falls back to empty). */
-    apiKeyEnv?: string;
-    /** Max tokens for the summary output. Default 400. */
-    maxTokens?: number;
-    /** Timeout per call. Default 15_000 ms. */
-    timeoutMs?: number;
-  };
 }
 
 /** Resolved runtime configuration (all fields concrete). */
@@ -195,12 +183,5 @@ export interface ResolvedEngineConfig {
   budget: {
     enabled: boolean;
     tokenBudget: number;
-  };
-  llmSummarizer?: {
-    baseURL: string;
-    model: string;
-    apiKey: string;
-    maxTokens: number;
-    timeoutMs: number;
   };
 }

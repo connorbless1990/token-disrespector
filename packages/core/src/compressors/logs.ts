@@ -1,32 +1,27 @@
 /**
- * LogCrusher — build/test/run log compression (v3, work package A3).
+ * LogCrusher — build/test/run log compression.
  *
  * A faithful structural port of headroom's `LogCompressor` selection
- * (their `log_compressor.rs`), combined with the Drain template miner
- * (template.ts, port of their `LogTemplate` reformat):
+ * (their `log_compressor.rs`), combined with a lean volatile-normalized
+ * repetitive-run collapser (replacing the v1 Drain template miner):
  *
- *   1. TEMPLATE RUNS — Drain mining groups consecutive similar lines into
- *      template + variant runs; each run gets a header line naming the
- *      shape of what was dropped.
+ *   1. REPETITIVE RUNS — consecutive lines that share the same
+ *      volatile-normalized form (timestamps/numbers → `#`) collapse into a
+ *      template + count header.
  *   2. BUCKETED SELECTION (headroom's `select_lines`):
  *        errors:   dedupe by normalized line → first 8 + last 2 of ≤10
  *        warnings: dedupe by normalized line → first 5
  *        context:  ±3 around selected lines, but never re-ridable lines
- *                  (lines inside a collapsed template run) — headroom's
- *                  "deliberately-collapsed lines must not ride back in"
+ *                  (lines inside a collapsed repetitive run)
  *        head/tail: first 3 + last 3 always
- *   3. GLOBAL CAP — the selection is capped at 100 lines (their
- *      `max_total_lines`); over-cap context is dropped before signal.
- *   4. BLOAT GATE — if the result would be ≥ 50% of the input (their
- *      `min_compression_ratio_for_ccr`), refuse (null): the CCR marker
- *      overhead is not worth it, and the router falls through.
+ *   3. GLOBAL CAP — the selection is capped at 100 lines.
+ *   4. BLOAT GATE — refuse when the result would be ≥ 50% of the input.
  *
- * The whole original goes to the CCR via the engine marker (lossy); RLE
- * of consecutive volatile-identical kept lines and a level tally finish
- * the render. Deterministic; refuses to grow (I3).
+ * The whole original goes to the CCR via the engine marker (lossy); RLE of
+ * consecutive volatile-identical kept lines and a level tally finish the
+ * render. Deterministic; refuses to grow (I3).
  */
 import type { BlockCompressor, CompressContext } from "../types.ts";
-import { mineTemplates } from "./template.ts";
 
 /** Strong signal: error-class words (headroom's Error/Fail levels). */
 const ERROR_RE =
@@ -45,6 +40,43 @@ const MAX_WARNINGS = 5;
 const CONTEXT_LINES = 3;
 const MAX_TOTAL_LINES = 100;
 const BLOAT_GATE = 0.5; // min_compression_ratio_for_ccr
+const MIN_RUN = 3;
+const MAX_RUN_LABEL = 96;
+
+interface Run {
+  start: number; // inclusive
+  end: number; // exclusive
+  /** Volatile-normalized representative line (template shape). */
+  label: string;
+}
+
+/**
+ * Lean volatile-normalized repetitive-run detector. Consecutive lines whose
+ * `normalizeForDedupe` form is identical form one run; runs of ≥ 3 lines are
+ * collapsible noise. Replaces the v1 Drain template miner in ~35 lines.
+ */
+function findRepetitiveRuns(lines: string[]): Run[] {
+  const runs: Run[] = [];
+  let i = 0;
+  while (i < lines.length) {
+    const norm = normalizeForDedupe(lines[i]!);
+    if (norm === "") {
+      i++;
+      continue;
+    }
+    let j = i + 1;
+    while (j < lines.length && normalizeForDedupe(lines[j]!) === norm) j++;
+    if (j - i >= MIN_RUN) {
+      runs.push({
+        start: i,
+        end: j,
+        label: norm.length > MAX_RUN_LABEL ? norm.slice(0, MAX_RUN_LABEL) + "…" : norm,
+      });
+    }
+    i = j;
+  }
+  return runs;
+}
 
 export class LogCrusher implements BlockCompressor {
   readonly name = "log-crusher";
@@ -53,33 +85,26 @@ export class LogCrusher implements BlockCompressor {
     const lines = text.split(/\r?\n/);
     if (lines.length < MIN_LINES) return null;
 
-    // 1. Template runs: which lines are repetitive noise, and where each
+    // 1. Repetitive runs: which lines are repetitive noise, and where each
     //    run starts (for the header + the no-ride-back guard).
-    const tokenized = lines.map((l) => l.split(/\s+/));
-    const { runs, ranges } = mineTemplates(tokenized, (i) => lines[i]!.trim() === "");
+    const runs = findRepetitiveRuns(lines);
     const inRun = new Array<boolean>(lines.length).fill(false);
     const runStartHeader = new Map<number, string>();
     let collapsedRuns = 0;
     let collapsedLines = 0;
     let tid = 0;
-    for (let k = 0; k < runs.length; k++) {
-      const run = runs[k];
-      if (!run) continue;
-      const [start, end] = ranges[k]!;
-      const n = end - start;
-      // Collapse only when retention would actually save: a run whose
-      // lines are mostly signals is better kept verbatim.
+    for (const run of runs) {
+      const n = run.end - run.start;
+      // Collapse only when retention would actually save: a run whose lines
+      // are mostly signals is better kept verbatim.
       let strong = 0;
-      for (let i = start; i < end; i++) if (ERROR_RE.test(lines[i]!)) strong++;
+      for (let i = run.start; i < run.end; i++) if (ERROR_RE.test(lines[i]!)) strong++;
       if (Math.min(n, strong + 6) >= n * 0.7) continue;
       collapsedRuns++;
       collapsedLines += n;
       tid++;
-      for (let i = start; i < end; i++) inRun[i] = true;
-      runStartHeader.set(
-        start,
-        `[tds:template T${tid}: ${run.tokens.join(" ")}] (${n} line(s))`
-      );
+      for (let i = run.start; i < run.end; i++) inRun[i] = true;
+      runStartHeader.set(run.start, `[tds:template T${tid}: ${run.label}] (${n} line(s))`);
     }
 
     // 2. Bucketed selection (headroom select_lines).
@@ -112,7 +137,7 @@ export class LogCrusher implements BlockCompressor {
     for (const i of warnings.slice(0, MAX_WARNINGS)) selected.add(i);
 
     // 3. Context ±3 around selected lines — deliberately-collapsed lines
-    //    (inside a template run) must not ride back in as context.
+    //    (inside a repetitive run) must not ride back in as context.
     for (const i of [...selected].sort((a, b) => a - b)) {
       for (let j = Math.max(0, i - CONTEXT_LINES); j <= Math.min(lines.length - 1, i + CONTEXT_LINES); j++) {
         if (!inRun[j]) selected.add(j);
@@ -122,8 +147,7 @@ export class LogCrusher implements BlockCompressor {
     for (let i = 0; i < Math.min(3, lines.length); i++) selected.add(i);
     for (let i = Math.max(0, lines.length - 3); i < lines.length; i++) selected.add(i);
 
-    // 4. Global cap (headroom max_total_lines): drop context before signal,
-    //    keeping the ends of the context list and trimming the middle.
+    // 4. Global cap (headroom max_total_lines): drop context before signal.
     if (selected.size > MAX_TOTAL_LINES) {
       const signal = [...selected]
         .filter((i) => errors.includes(i) || warnings.includes(i))
@@ -141,8 +165,8 @@ export class LogCrusher implements BlockCompressor {
       for (const i of keepSet) selected.add(i);
     }
 
-    // Render: kept runs (RLE of volatile-identical), gap notes, template
-    // headers at run starts, level tally, template summary, bloat gate.
+    // Render: kept runs (RLE of volatile-identical), gap notes, run headers
+    // at run starts, level tally, run summary, bloat gate.
     const keep = new Array<boolean>(lines.length);
     for (let i = 0; i < lines.length; i++) keep[i] = selected.has(i);
 
@@ -197,8 +221,7 @@ export class LogCrusher implements BlockCompressor {
     if (!text.endsWith("\n")) result = result.replace(/\n+$/, "");
 
     // Bloat gate (headroom min_compression_ratio_for_ccr): if the result is
-    // ≥ 50% of the input, the marker overhead isn't worth it → refuse and
-    // let the router try the next candidate.
+    // ≥ 50% of the input, the marker overhead isn't worth it → refuse.
     if (result.length / text.length >= BLOAT_GATE) return null;
     return result;
   }
