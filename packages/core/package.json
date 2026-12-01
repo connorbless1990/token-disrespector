@@ -1,6 +1,6 @@
 {
   "name": "@token-disrespector/core",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Content-routed context compression engine with reversible retrieval (CCR). Zero runtime dependencies.",
   "license": "MIT",
   "author": "Akshay Singh",

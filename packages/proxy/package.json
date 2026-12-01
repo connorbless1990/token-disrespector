@@ -1,6 +1,6 @@
 {
   "name": "@token-disrespector/proxy",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Loopback compression proxy: transparent reverse proxy to the Copilot API with live-zone context compression.",
   "license": "MIT",
   "author": "Akshay Singh",
@@ -34,7 +34,7 @@
     }
   },
   "dependencies": {
-    "@token-disrespector/core": "1.0.0"
+    "@token-disrespector/core": "^1.0.1"
   },
   "engines": {
     "node": ">=20"

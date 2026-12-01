@@ -17,8 +17,8 @@
 import { readFile, readdir } from "node:fs/promises";
 import process from "node:process";
 import path from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
-import { CcrStore, defaultHome } from "@token-disrespector/core";
+import { fileURLToPath } from "node:url";
+import { CcrStore, defaultHome, isDirectEntry } from "@token-disrespector/core";
 import { applyLegacyEnv } from "@token-disrespector/core";
 
 // Honor pre-rename CTXROOM_* environment variables for this process.
@@ -28,7 +28,7 @@ export const PROTOCOL_VERSION = "2024-11-05";
 // Kept in lockstep with packages/mcp/package.json by a test in
 // test/mcp.test.ts, so a release bump cannot leave the MCP handshake
 // reporting a stale version to clients and directories.
-export const SERVER_INFO = { name: "tds", version: "1.0.0" };
+export const SERVER_INFO = { name: "tds", version: "1.0.1" };
 
 export interface ToolSpec {
   name: string;
@@ -279,6 +279,7 @@ async function handleLine(line: string): Promise<void> {
 }
 
 // Auto-run only when executed directly (not when imported by tests).
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+// npx launches the bin through a symlink, so this must resolve the link.
+if (isDirectEntry(import.meta.url)) {
   startServer();
 }

@@ -16,7 +16,7 @@ import { spawn } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import process from "node:process";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 import { StatsWriter } from "@token-disrespector/proxy";
 import { applyLegacyEnv } from "@token-disrespector/core";
 
@@ -45,6 +45,7 @@ import os from "node:os";
 import { printDoctor, runDoctor } from "./doctor.ts";
 import { runDsh, type DshRunOptions } from "./dsh.ts";
 import { runProxy, runRetrieve, runSimulate, runStats } from "./commands.ts";
+import { isDirectEntry } from "@token-disrespector/core";
 
 // ---------------------------------------------------------------------------
 // Arg parsing (hand-rolled)
@@ -455,9 +456,10 @@ export async function main(argv: string[]): Promise<number> {
   }
 }
 
-// Auto-run when executed directly (node packages/cli/src/index.ts …).
+// Auto-run when executed directly (node packages/cli/src/index.ts … or the
+// installed `tds` bin, which npm launches through a symlink).
 // When imported (tests), main() is not invoked.
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (isDirectEntry(import.meta.url)) {
   main(process.argv.slice(2)).then(
     (code) => process.exit(code),
     (e) => {
