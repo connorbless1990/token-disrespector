@@ -2,11 +2,12 @@
  * The tds proxy: a loopback reverse proxy that compresses LLM request
  * bodies on the way out and passes everything else through unmodified.
  *
- * v2 (Milestone 1): a multi-protocol proxy — OpenAI (/chat/completions,
- * /responses), Anthropic (/v1/messages), and Gemini (generateContent /
- * streamGenerateContent) are decoded into a CanonicalRequest, passed through
- * the birth-only engine, and encoded back. A zero-buffering SSE usage tee
- * taps upstream responses for usage telemetry without adding latency.
+ * v2: a multi-protocol proxy — OpenAI (/chat/completions, /responses),
+ * Anthropic (/v1/messages), and Gemini (generateContent / streamGenerateContent)
+ * are decoded into a CanonicalRequest, passed through the two-phase lifecycle
+ * engine, and encoded back. A zero-buffering SSE usage tee taps upstream
+ * responses for usage telemetry (I12), feeds it back into the engine's closed
+ * loop cache model, and enriches the local JSONL stats row.
  *
  * Safety (I5): any parse/engine/encode/tee error forwards the exact original
  * request bytes; inbound bodies > maxBodyBytes stream through unbuffered.
@@ -14,13 +15,16 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { PassThrough, Readable } from "node:stream";
 import type { ReadableStream } from "node:stream/web";
-import { Engine, resolveEngineConfig, type EngineConfig } from "@token-disrespector/core";
-import type { UsageTelemetry } from "@token-disrespector/core";
+import { Engine, resolveEngineConfig, type EngineConfig, type UsageTelemetry } from "@token-disrespector/core";
+import type { TurnMeta } from "@token-disrespector/core";
 import { selectRoute, type DecodeContext, type UsageTeeMeta } from "./adapters/index.ts";
 import { resolveUpstreamBase, type UpstreamEnv } from "./upstream.ts";
 import { StatsWriter, type RequestStats } from "./stats.ts";
 
 export const PROXY_VERSION = "1.0.1";
+
+/** Nominal blended input-token price used for ESTIMATED dollar accounting. */
+export const ESTIMATED_USD_PER_INPUT_TOKEN = 3e-6; // ~$3 / 1M input tokens
 
 export interface ProxyOptions {
   /** Port. Default 8788. */
@@ -31,7 +35,7 @@ export interface ProxyOptions {
   upstreamBase?: string;
   /** Environment used for upstream resolution + engine config. Default process.env. */
   env?: UpstreamEnv;
-  /** Engine config overrides (ccr/budget/…). */
+  /** Engine config overrides (ccr/budget/profile/…). */
   config?: Partial<EngineConfig>;
   /** Injected engine (tests use a temp CCR dir). One engine per proxy. */
   engine?: Engine;
@@ -39,7 +43,7 @@ export interface ProxyOptions {
   stats?: StatsWriter;
   /** Max request body size buffered for compression. Default 32 MiB; larger bodies pass through. */
   maxBodyBytes?: number;
-  /** Optional upstream usage-telemetry sink (Milestone 2 feeds the cache model). */
+  /** Optional upstream usage-telemetry sink (fires alongside the closed loop). */
   onUsage?: (usage: UsageTelemetry) => void;
 }
 
@@ -65,7 +69,7 @@ export async function startProxy(options: ProxyOptions = {}): Promise<RunningPro
   const engine = options.engine ?? new Engine(resolveEngineConfig(options.config ?? {}, env));
   const stats = options.stats ?? new StatsWriter(undefined, env.TDS_HOME);
   const maxBodyBytes = options.maxBodyBytes ?? 32 * 1024 * 1024;
-  const onUsage = options.onUsage ?? (() => {});
+  const userOnUsage = options.onUsage ?? (() => {});
 
   const server = createServer(async (req, res) => {
     try {
@@ -101,6 +105,16 @@ export async function startProxy(options: ProxyOptions = {}): Promise<RunningPro
     }
 
     if (req.method === "GET" && path === "/health") {
+      const models: Record<string, unknown> = {};
+      for (const [key, m] of engine.modelStates.entries()) {
+        models[key] = {
+          profile: m.profile,
+          learnedTtlSec: m.learnedTtlSec === Infinity ? null : m.learnedTtlSec,
+          emaCacheHitRate: m.emaCacheHitRate,
+          emaTtftMs: m.emaTtftMs,
+          observations: m.observations,
+        };
+      }
       res.writeHead(200, { "content-type": "application/json" });
       res.end(
         JSON.stringify({
@@ -108,10 +122,12 @@ export async function startProxy(options: ProxyOptions = {}): Promise<RunningPro
           version: PROXY_VERSION,
           ok: true,
           upstreamBase,
-          profileConfig: "auto",
+          profileConfig: engine.config.profile,
           ccr: { enabled: engine.config.ccr.enabled, dir: engine.config.ccr.dir },
-          budget: engine.config.budget.enabled,
-          sessions: 0,
+          deferTools: false,
+          sessions: engine.sessionsCount,
+          rebasesTotal: engine.rebasesTotal,
+          models,
         })
       );
       return;
@@ -127,6 +143,7 @@ export async function startProxy(options: ProxyOptions = {}): Promise<RunningPro
     let statsRow: RequestStats | null = null;
     let adapter = route?.adapter ?? null;
     let teeMeta: UsageTeeMeta | null = null;
+    let turnMeta: TurnMeta | null = null;
 
     // A body over maxBodyBytes is not parsed at all — it streams through
     // verbatim (I5). Otherwise parse + decode + process + encode.
@@ -142,10 +159,15 @@ export async function startProxy(options: ProxyOptions = {}): Promise<RunningPro
         const decoded = route.adapter.decode(parsed, ctx);
         if (decoded) {
           const out = await engine.process(decoded);
+          turnMeta = out.turnMeta;
           // Zero-mutation fast path: forward the EXACT original Buffer (no
           // re-serialization) when the engine made no change — and honor the
-          // adapter's own `changed` flag when it did mutate.
-          if (out.mutated) {
+          // adapter's own `changed` flag when it did mutate. Anthropic requests
+          // additionally go through encode when the engine computed a cache
+          // breakpoint index (cache_control placement is a mutation even when
+          // no compression/rebase happened).
+          const needsBreakpoints = decoded.protocol === "anthropic-messages" && decoded.cacheBreakpointMessageIndex !== undefined;
+          if (out.mutated || needsBreakpoints) {
             const encoded = route.adapter.encode(decoded, parsed);
             forwardBody = encoded.changed ? Buffer.from(JSON.stringify(encoded.body), "utf8") : body;
           } else {
@@ -170,6 +192,15 @@ export async function startProxy(options: ProxyOptions = {}): Promise<RunningPro
             transforms: out.transforms.map((t) => `${t.transform}:${t.type}`),
             ccrStored: out.ccrStored,
             ms: Date.now() - started,
+            provider: decoded.provider,
+            protocol: decoded.protocol,
+            profile: out.profile,
+            epochId: out.epochId,
+            rebaseTriggered: out.rebaseTriggered,
+            rebaseReason: out.rebaseReason,
+            rebaseReclaimed: out.rebaseReclaimed,
+            evictionCounts: out.evictionCounts as unknown as Record<string, number>,
+            activeContextTokens: out.activeContextTokens,
           };
         }
       } catch {
@@ -177,22 +208,71 @@ export async function startProxy(options: ProxyOptions = {}): Promise<RunningPro
       }
     }
 
-    // Record stats BEFORE forwarding so the row is on disk by the time the
-    // client sees any response bytes (loopback append; sub-millisecond).
-    await stats.record(
-      statsRow ?? {
-        ts: new Date().toISOString(),
-        project,
-        model: "",
-        path,
-        tokensBefore: 0,
-        tokensAfter: 0,
-        tokensSaved: 0,
-        transforms: [],
-        ccrStored: 0,
-        ms: Date.now() - started,
+    const defaultRow: RequestStats = {
+      ts: new Date().toISOString(),
+      project,
+      model: "",
+      path,
+      tokensBefore: 0,
+      tokensAfter: 0,
+      tokensSaved: 0,
+      transforms: [],
+      ccrStored: 0,
+      ms: Date.now() - started,
+    };
+    if (!statsRow) statsRow = defaultRow;
+
+    // Closed-loop usage: feed the engine + enrich the stats row (I12).
+    let usage: UsageTelemetry | null = null;
+    let finalized = false;
+    const writeRow = async (withUsage: boolean): Promise<void> => {
+      if (finalized) return;
+      finalized = true;
+      const row = statsRow!;
+      if (withUsage && usage) {
+        row.usage = {
+          inputTokens: usage.inputTokens,
+          uncachedInputTokens: usage.uncachedInputTokens,
+          cacheReadTokens: usage.cacheReadTokens,
+          cacheWriteTokens: usage.cacheWriteTokens,
+          outputTokens: usage.outputTokens,
+          ttftMs: usage.ttftMs,
+          latencyMs: usage.latencyMs,
+        };
+        row.ttftMs = usage.ttftMs;
+        if (row.profile === "local-compute") {
+          // Local compute has $0 marginal dollar cost.
+          row.estimatedCostRawUsd = 0;
+          row.estimatedCostBilledUsd = 0;
+          row.cacheBustPenaltyUsd = 0;
+          row.estNetUsdSaved = 0;
+        } else {
+          row.estimatedCostRawUsd = row.tokensBefore * ESTIMATED_USD_PER_INPUT_TOKEN;
+          row.estimatedCostBilledUsd = row.tokensAfter * ESTIMATED_USD_PER_INPUT_TOKEN;
+          // Only a warm (Eq. 2) rebase busts cache the client already paid for;
+          // cold-window / model-change / client-compaction rebases carry no
+          // extra bust penalty.
+          const warmBust = row.rebaseTriggered === true && row.rebaseReason === "eq2-warm";
+          row.cacheBustPenaltyUsd = warmBust ? (row.activeContextTokens ?? 0) * 0.9 * ESTIMATED_USD_PER_INPUT_TOKEN : 0;
+          row.estNetUsdSaved = Math.max(0, (row.tokensBefore - row.tokensAfter) * ESTIMATED_USD_PER_INPUT_TOKEN - (row.cacheBustPenaltyUsd ?? 0));
+        }
       }
-    );
+      await stats.record(row);
+    };
+
+    const teeOnUsage = (u: UsageTelemetry): void => {
+      usage = u;
+      try {
+        userOnUsage(u);
+      } catch {
+        /* user callback must never break the stream */
+      }
+      try {
+        engine.observeUsage(u, turnMeta ?? undefined);
+      } catch {
+        /* closed-loop must never break the stream */
+      }
+    };
 
     // --- Forward to upstream
     const headers: Record<string, string> = {};
@@ -223,6 +303,7 @@ export async function startProxy(options: ProxyOptions = {}): Promise<RunningPro
         redirect: "manual",
       });
     } catch (e) {
+      await writeRow(false);
       res.writeHead(502, { "content-type": "application/json" });
       res.end(JSON.stringify({ error: { message: `upstream unreachable: ${String(e)}` } }));
       return;
@@ -234,6 +315,16 @@ export async function startProxy(options: ProxyOptions = {}): Promise<RunningPro
       res.setHeader(k, v);
     }
 
+    // Flush request-side metrics on early abort; full (usage-enriched) rows are
+    // written after normal completion below (I12).
+    let finishedNormally = false;
+    res.on("finish", () => {
+      finishedNormally = true;
+    });
+    res.on("close", () => {
+      if (!finishedNormally) void writeRow(false);
+    });
+
     if (upstream.body) {
       const contentType = upstream.headers.get("content-type") ?? "";
       let nodeStream = Readable.fromWeb(upstream.body as ReadableStream);
@@ -243,7 +334,7 @@ export async function startProxy(options: ProxyOptions = {}): Promise<RunningPro
       // Attach the zero-buffering usage tee on LLM responses (SSE or JSON).
       if (adapter && teeMeta && (contentType.includes("text/event-stream") || contentType.includes("application/json"))) {
         const meta: UsageTeeMeta = { ...teeMeta, startedAtMs: dispatchAt, contentType };
-        const tee = adapter.createUsageTee(meta, { onUsage });
+        const tee = adapter.createUsageTee(meta, { onUsage: teeOnUsage });
         nodeStream = nodeStream.pipe(tee);
       }
       await new Promise<void>((resolve) => {
@@ -255,6 +346,7 @@ export async function startProxy(options: ProxyOptions = {}): Promise<RunningPro
     } else {
       res.end();
     }
+    await writeRow(true);
   }
 
   const bound = server.address();

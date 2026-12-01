@@ -144,6 +144,17 @@ export async function runDoctor(opts: DoctorOptions = {}): Promise<DoctorReport>
   // 7. Upstream base (informational — always ok).
   items.push({ ok: true, label: "upstream base", detail: resolveUpstreamBase(env) });
 
+  // 7b. Cache profile (informational — v2 multi-protocol / profile support).
+  const profileRaw = (env.TDS_PROFILE ?? "auto").toLowerCase();
+  const profile =
+    profileRaw === "short-ttl-cloud" || profileRaw === "persistent-cache" || profileRaw === "local-compute" ? profileRaw : "auto";
+  items.push({
+    ok: true,
+    soft: true,
+    label: "cache profile",
+    detail: `${profile} (TDS_PROFILE) — auto-detects local-compute on loopback/LAN, persistent-cache for DeepSeek/Kimi/GLM, short-ttl-cloud otherwise`,
+  });
+
   // 8. DSH section (opt-in: --dsh, or whenever a DSH home exists on this box).
   if (opts.dsh ?? existsSync(dshHomeDir(undefined, env))) {
     items.push(...(await dshDoctorItems({ port, upstream: opts.dshUpstream, dshHome: opts.dshHome, env })));

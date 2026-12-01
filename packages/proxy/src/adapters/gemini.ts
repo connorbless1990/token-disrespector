@@ -253,13 +253,18 @@ function patchGeminiParts(wc: Record<string, unknown>, cm: CanonicalMessage): bo
   if (!Array.isArray(wc.parts)) return false;
   let changed = false;
   let pi = 0;
+  const rebuilt: unknown[] = [];
   for (const p of wc.parts) {
     // Non-object parts are skipped by decode() without pushing a part — do
     // NOT advance pi here or the canonical index desyncs.
-    if (!p || typeof p !== "object" || Array.isArray(p)) continue;
+    if (!p || typeof p !== "object" || Array.isArray(p)) {
+      rebuilt.push(p);
+      continue;
+    }
     const part = p as Record<string, unknown>;
     // Thinking parts are never mutated (I10) — skip before the text check.
     if (part.thought === true) {
+      rebuilt.push(part);
       pi++;
       continue;
     }
@@ -269,6 +274,18 @@ function patchGeminiParts(wc: Record<string, unknown>, cm: CanonicalMessage): bo
         part.text = cp.text;
         changed = true;
       }
+      rebuilt.push(part);
+    } else if (part.inlineData && cp && cp.kind === "text") {
+      // Phase B Class 1: an evicted image became a text stub.
+      rebuilt.push({ text: cp.text });
+      changed = true;
+    } else if (part.functionCall && typeof part.functionCall === "object") {
+      // Phase B Class 3: folded tool-call args (thoughtSignature preserved).
+      if (cp && cp.kind === "tool_call" && cp.folded === true && cp.argumentsObj) {
+        (part.functionCall as Record<string, unknown>).args = cp.argumentsObj;
+        changed = true;
+      }
+      rebuilt.push(part);
     } else if (part.functionResponse && typeof part.functionResponse === "object") {
       if (cp && cp.kind === "tool_result") {
         const fr = part.functionResponse as Record<string, unknown>;
@@ -277,8 +294,12 @@ function patchGeminiParts(wc: Record<string, unknown>, cm: CanonicalMessage): bo
           changed = true;
         }
       }
+      rebuilt.push(part);
+    } else {
+      rebuilt.push(part);
     }
     pi++;
   }
+  if (changed) wc.parts = rebuilt;
   return changed;
 }

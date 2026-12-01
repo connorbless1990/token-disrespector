@@ -412,3 +412,192 @@ test("decoding a non-message payload returns null (fail-open at the server)", ()
   assert.equal(anthropicAdapter.decode({ model: "m", messages: "x" } as unknown as Record<string, unknown>, ctx(anthropicAdapter, "/v1/messages")), null);
   assert.equal(geminiAdapter.decode({ model: "m", contents: "x" } as unknown as Record<string, unknown>, ctx(geminiAdapter, "/v1beta/models/m:generateContent")), null);
 });
+
+// ---------------------------------------------------------------------------
+// Phase B re-encode: evicted images (Class 1), folded tool args (Class 3),
+// and Anthropic cache_control breakpoints.
+// ---------------------------------------------------------------------------
+
+test("OpenAI Chat: evicted image re-encodes as a text stub (Class 1)", () => {
+  const fixture = {
+    model: "gpt-4o",
+    messages: [
+      { role: "user", content: [
+        { type: "text", text: "look at this" },
+        { type: "image_url", image_url: { url: "data:image/png;base64,AAAA" } },
+      ]},
+    ],
+  } as unknown as Record<string, unknown>;
+  const body = JSON.parse(JSON.stringify(fixture)) as Record<string, unknown>;
+  const req = openaiAdapter.decode(body, ctx(openaiAdapter, "/v1/chat/completions"))!;
+  assert.equal(req.messages[0].parts[1].kind, "image");
+  // Simulate Phase B Class 1: the image was evicted into a text stub.
+  req.messages[0].parts[1] = { kind: "text", text: "[tds:image ab12cd34ef56 …]" };
+  const encoded = openaiAdapter.encode(req, body);
+  assert.equal(encoded.changed, true);
+  const content = (encoded.body.messages as Record<string, unknown>[])[0].content as Record<string, unknown>[];
+  assert.equal(content.length, 2);
+  assert.equal(content[0].type, "text");
+  assert.equal(content[1].type, "text", "image block replaced by a text stub");
+  assert.equal((content[1] as { text: string }).text, "[tds:image ab12cd34ef56 …]");
+});
+
+test("OpenAI Chat: folded tool-call args re-serialize as JSON (Class 3)", () => {
+  const fixture = {
+    model: "gpt-4o",
+    messages: [
+      { role: "assistant", content: null, tool_calls: [
+        { id: "call_1", type: "function", function: { name: "write", arguments: '{"file_path":"/a.ts","content":"tiny"}' } },
+      ]},
+    ],
+  } as unknown as Record<string, unknown>;
+  const body = JSON.parse(JSON.stringify(fixture)) as Record<string, unknown>;
+  const req = openaiAdapter.decode(body, ctx(openaiAdapter, "/v1/chat/completions"))!;
+  const tc = req.messages[0].parts[0];
+  assert.equal(tc.kind, "tool_call");
+  if (tc.kind === "tool_call") {
+    tc.folded = true;
+    tc.argumentsObj = { file_path: "/a.ts", content: "x".repeat(400) };
+  }
+  const encoded = openaiAdapter.encode(req, body);
+  assert.equal(encoded.changed, true);
+  const calls = (encoded.body.messages as Record<string, unknown>[])[0].tool_calls as Record<string, unknown>[];
+  const fn = calls[0].function as Record<string, unknown>;
+  assert.deepEqual(JSON.parse(fn.arguments as string), { file_path: "/a.ts", content: "x".repeat(400) });
+});
+
+test("OpenAI Responses: folded function_call args re-serialize as JSON (Class 3)", () => {
+  const fixture = {
+    model: "gpt-4o",
+    input: [
+      { type: "function_call", call_id: "call_1", name: "bash", arguments: '{"command":"ls"}' },
+    ],
+  } as unknown as Record<string, unknown>;
+  const body = JSON.parse(JSON.stringify(fixture)) as Record<string, unknown>;
+  const req = openaiAdapter.decode(body, ctx(openaiAdapter, "/responses"))!;
+  const tc = req.messages[0].parts[0];
+  assert.equal(tc.kind, "tool_call");
+  if (tc.kind === "tool_call") {
+    tc.folded = true;
+    tc.argumentsObj = { command: "ls -la && echo done" };
+  }
+  const encoded = openaiAdapter.encode(req, body);
+  assert.equal(encoded.changed, true);
+  const item = (encoded.body.input as Record<string, unknown>[])[0] as Record<string, unknown>;
+  assert.deepEqual(JSON.parse(item.arguments as string), { command: "ls -la && echo done" });
+});
+
+test("Anthropic: cache_control breakpoints only when the engine sets a breakpoint index", () => {
+  const fixture = {
+    model: "claude-test",
+    system: [{ type: "text", text: "You are helpful." }],
+    tools: [{ name: "read", input_schema: { type: "object", properties: {} } }],
+    messages: [
+      { role: "user", content: "hello" },
+      { role: "assistant", content: [{ type: "text", text: "hi" }] },
+    ],
+  } as unknown as Record<string, unknown>;
+
+  // Untouched round-trip (no breakpoint index) stays lossless (I2).
+  const body1 = JSON.parse(JSON.stringify(fixture)) as Record<string, unknown>;
+  const req1 = anthropicAdapter.decode(body1, ctx(anthropicAdapter, "/v1/messages"))!;
+  const enc1 = anthropicAdapter.encode(req1, body1);
+  assert.equal(enc1.changed, false, "no cache_control on an unmutated request");
+  assert.equal(JSON.stringify(enc1.body), JSON.stringify(fixture));
+
+  // With a breakpoint index, the static prefix (last tool) and the tail get cache_control.
+  const body2 = JSON.parse(JSON.stringify(fixture)) as Record<string, unknown>;
+  const req2 = anthropicAdapter.decode(body2, ctx(anthropicAdapter, "/v1/messages"))!;
+  req2.cacheBreakpointMessageIndex = 1;
+  const enc2 = anthropicAdapter.encode(req2, body2);
+  assert.equal(enc2.changed, true);
+  const tools = (enc2.body as Record<string, unknown>).tools as Record<string, unknown>[];
+  assert.deepEqual(tools[tools.length - 1].cache_control, { type: "ephemeral" });
+  const msgs = (enc2.body as Record<string, unknown>).messages as Record<string, unknown>[];
+  const tailContent = (msgs[1] as { content: Record<string, unknown>[] }).content;
+  assert.deepEqual(tailContent[tailContent.length - 1].cache_control, { type: "ephemeral" });
+});
+
+test("Anthropic: cache_control never lands on a thinking block", () => {
+  const fixture = {
+    model: "claude-test",
+    system: "You are helpful.",
+    messages: [
+      { role: "user", content: "hello" },
+      { role: "assistant", content: [{ type: "thinking", thinking: "hmm", signature: "s" }] },
+    ],
+  } as unknown as Record<string, unknown>;
+  const body = JSON.parse(JSON.stringify(fixture)) as Record<string, unknown>;
+  const req = anthropicAdapter.decode(body, ctx(anthropicAdapter, "/v1/messages"))!;
+  req.cacheBreakpointMessageIndex = 1;
+  const enc = anthropicAdapter.encode(req, body);
+  assert.equal(enc.changed, true, "static system breakpoint still placed");
+  const msgs = (enc.body as Record<string, unknown>).messages as Record<string, unknown>[];
+  const tailContent = (msgs[1] as { content: Record<string, unknown>[] }).content;
+  assert.equal(tailContent[tailContent.length - 1].cache_control, undefined, "thinking block skipped");
+});
+
+test("Gemini: folded functionCall.args re-serialize, thoughtSignature preserved (Class 3)", () => {
+  const fixture = {
+    contents: [
+      { role: "model", parts: [
+        { functionCall: { name: "read", args: { path: "/a.ts" } }, thoughtSignature: "sig-1" },
+      ]},
+    ],
+  } as unknown as Record<string, unknown>;
+  const body = JSON.parse(JSON.stringify(fixture)) as Record<string, unknown>;
+  const req = geminiAdapter.decode(body, ctx(geminiAdapter, "/v1beta/models/gemini-2.5-pro:generateContent", "generativelanguage.googleapis.com"))!;
+  const tc = req.messages[0].parts[0];
+  assert.equal(tc.kind, "tool_call");
+  if (tc.kind === "tool_call") {
+    tc.folded = true;
+    tc.argumentsObj = { path: "/a.ts", extra: "folded" };
+  }
+  const encoded = geminiAdapter.encode(req, body);
+  assert.equal(encoded.changed, true);
+  const parts = (encoded.body.contents as Record<string, unknown>[])[0].parts as Record<string, unknown>[];
+  assert.deepEqual((parts[0].functionCall as Record<string, unknown>).args, { path: "/a.ts", extra: "folded" });
+  assert.equal(parts[0].thoughtSignature, "sig-1", "thoughtSignature preserved");
+});
+
+test("Anthropic: a client-provided static breakpoint is not double-marked", () => {
+  const fixture = {
+    model: "claude-test",
+    system: [{ type: "text", text: "You are helpful.", cache_control: { type: "ephemeral" } }],
+    messages: [
+      { role: "user", content: "hello" },
+      { role: "assistant", content: [{ type: "text", text: "hi" }] },
+    ],
+  } as unknown as Record<string, unknown>;
+  const body = JSON.parse(JSON.stringify(fixture)) as Record<string, unknown>;
+  const req = anthropicAdapter.decode(body, ctx(anthropicAdapter, "/v1/messages"))!;
+  req.cacheBreakpointMessageIndex = 1;
+  const enc = anthropicAdapter.encode(req, body);
+  assert.equal(enc.changed, true, "tail breakpoint still placed");
+  const sys = (enc.body as Record<string, unknown>).system as Record<string, unknown>[];
+  assert.equal(sys.length, 1, "system block not duplicated");
+  assert.deepEqual(sys[0].cache_control, { type: "ephemeral" }, "client breakpoint left as-is (not double-marked)");
+  const msgs = (enc.body as Record<string, unknown>).messages as Record<string, unknown>[];
+  const tailContent = (msgs[1] as { content: Record<string, unknown>[] }).content;
+  assert.deepEqual(tailContent[tailContent.length - 1].cache_control, { type: "ephemeral" });
+});
+
+test("Anthropic: a bare string system is not promoted when tools exist", () => {
+  const fixture = {
+    model: "claude-test",
+    system: "You are helpful.",
+    tools: [{ name: "read", input_schema: { type: "object", properties: {} } }],
+    messages: [
+      { role: "user", content: "hello" },
+      { role: "assistant", content: [{ type: "text", text: "hi" }] },
+    ],
+  } as unknown as Record<string, unknown>;
+  const body = JSON.parse(JSON.stringify(fixture)) as Record<string, unknown>;
+  const req = anthropicAdapter.decode(body, ctx(anthropicAdapter, "/v1/messages"))!;
+  req.cacheBreakpointMessageIndex = 1;
+  const enc = anthropicAdapter.encode(req, body);
+  assert.equal(enc.changed, true);
+  assert.equal(typeof (enc.body as Record<string, unknown>).system, "string", "bare string system stays a string when tools carry the breakpoint");
+  const tools = (enc.body as Record<string, unknown>).tools as Record<string, unknown>[];
+  assert.deepEqual(tools[tools.length - 1].cache_control, { type: "ephemeral" }, "last tool carries the static breakpoint");
+});

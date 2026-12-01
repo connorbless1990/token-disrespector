@@ -31,6 +31,25 @@ const LOG_LINE_RE = new RegExp(
 const CODE_KW_RE =
   /\b(function|def |class |interface |import |from .+ import|const |let |var |package |struct |impl |fn |public |private |export )\b/;
 
+/** Grouped-by-file ripgrep: path headers + indented `N: snippet` match rows. */
+function groupedSearchFraction(nonEmpty: string[]): number {
+  if (nonEmpty.length < 10) return 0;
+  let rows = 0;
+  let headers = 0;
+  for (const l of nonEmpty) {
+    const t = l.trim();
+    if (/^\d{1,7}:\s/.test(t)) {
+      rows++;
+      continue;
+    }
+    if (t.length > 0 && t.length <= 400 && !/^\d{1,7}[-:]/.test(t)) {
+      if (/[\\/]/.test(t) || /^[A-Za-z0-9_.$@+-]+\.[A-Za-z0-9]{1,8}$/.test(t)) headers++;
+    }
+  }
+  if (headers === 0 || rows < 10) return 0;
+  return rows / nonEmpty.length;
+}
+
 export interface RouterResult {
   type: ContentType;
   /** Ordered candidates; the engine tries each until one shrinks. */
@@ -117,8 +136,8 @@ export class ContentRouter {
       return tag({ type: "log", candidates: [this.compressors.logs] });
     }
 
-    // 4. Search results (file:line:content)
-    if (frac(SEARCH_LINE_RE) > 0.6) {
+    // 4. Search results (file:line:content OR grouped-by-file ripgrep)
+    if (frac(SEARCH_LINE_RE) > 0.6 || groupedSearchFraction(nonEmpty) > 0.5) {
       return tag({ type: "search", candidates: [this.compressors.search, this.compressors.logs] });
     }
 

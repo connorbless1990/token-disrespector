@@ -17,12 +17,17 @@ const IMPORT_RE =
   /^(import\s|from\s|export\s+\{|require\(|\#\s*include\s|\@\w+|use\s+\w|package\s+\w)/;
 const DOC_RE = /^\s*(\/\*\*|\/\*|\/\/\s|#+\s|\/)/;
 const IDENT_DUP_MAX = 2;
-const MIN_LINES = 40;
+const MIN_LINES = 80; // only fire on large reference dumps (>= 80 lines)
 
 export class CodeCompressor implements BlockCompressor {
   readonly name = "code-compressor";
 
-  compress(text: string, _ctx: CompressContext): string | null {
+  compress(text: string, ctx: CompressContext): string | null {
+    // Guardrail: never crush a file the user just asked about — they need
+    // every line verbatim to edit or reason over it.
+    if (ctx.fileHint && ctx.referencedPaths.some((p) => p && ctx.fileHint!.includes(p))) {
+      return null;
+    }
     const lines = text.split("\n");
     if (lines.length < MIN_LINES) return null;
 

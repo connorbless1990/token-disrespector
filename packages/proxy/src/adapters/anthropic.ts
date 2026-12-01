@@ -73,6 +73,7 @@ export const anthropicAdapter: ProtocolAdapter = {
         }
       });
     }
+    if (applyAnthropicCacheControl(req, originalBody)) changed = true;
     return { changed, body: originalBody };
   },
 
@@ -287,10 +288,14 @@ function patchAnthropicContent(wire: Record<string, unknown>, cm: CanonicalMessa
   if (!Array.isArray(wire.content)) return false;
   let changed = false;
   let pi = 0;
+  const rebuilt: unknown[] = [];
   for (const block of wire.content) {
     // Non-object blocks are skipped by decode() without pushing a part — do
     // NOT advance pi here or the canonical index desyncs.
-    if (!block || typeof block !== "object" || Array.isArray(block)) continue;
+    if (!block || typeof block !== "object" || Array.isArray(block)) {
+      rebuilt.push(block);
+      continue;
+    }
     const b = block as Record<string, unknown>;
     const type = typeof b.type === "string" ? b.type : "";
     const cp = cm.parts[pi];
@@ -299,6 +304,21 @@ function patchAnthropicContent(wire: Record<string, unknown>, cm: CanonicalMessa
         b.text = cp.text;
         changed = true;
       }
+      rebuilt.push(b);
+    } else if (type === "image") {
+      if (cp && cp.kind === "text") {
+        // Phase B Class 1: an evicted image became a text stub.
+        rebuilt.push({ type: "text", text: cp.text });
+        changed = true;
+      } else {
+        rebuilt.push(b);
+      }
+    } else if (type === "tool_use") {
+      if (cp && cp.kind === "tool_call" && cp.folded === true && cp.argumentsObj) {
+        b.input = cp.argumentsObj;
+        changed = true;
+      }
+      rebuilt.push(b);
     } else if (type === "tool_result") {
       if (cp && cp.kind === "tool_result") {
         if (typeof b.content === "string") {
@@ -307,29 +327,113 @@ function patchAnthropicContent(wire: Record<string, unknown>, cm: CanonicalMessa
             changed = true;
           }
         } else if (Array.isArray(b.content)) {
-          // Patch only text blocks, preserving non-text blocks (images, …).
-          if (anthropicToolResultContent(b.content) !== cp.content) {
-            const rebuilt: unknown[] = [];
-            let inserted = false;
-            for (const blk of b.content) {
-              if (blk && typeof blk === "object" && !Array.isArray(blk) && (blk as Record<string, unknown>).type === "text") {
-                if (!inserted) {
-                  rebuilt.push({ ...(blk as Record<string, unknown>), text: cp.content });
-                  inserted = true;
-                }
-                // additional text blocks are folded into cp.content — drop
-              } else {
-                rebuilt.push(blk); // preserve non-text blocks intact
-              }
+          const wireNonText = (b.content as unknown[]).filter(
+            (blk) => blk && typeof blk === "object" && !Array.isArray(blk) && (blk as Record<string, unknown>).type !== "text"
+          );
+          const atts = cp.attachments ?? [];
+          const attachmentsChanged = wireNonText.length !== atts.length;
+          const originalText = anthropicToolResultContent(b.content);
+          if (originalText !== cp.content || attachmentsChanged) {
+            const rebuild: unknown[] = [];
+            if (cp.content) rebuild.push({ type: "text", text: cp.content });
+            for (const a of atts) {
+              if ((a.kind === "image" || a.kind === "raw") && a.rawWire !== undefined) rebuild.push(a.rawWire);
             }
-            if (!inserted) rebuilt.unshift({ type: "text", text: cp.content });
-            b.content = rebuilt;
+            b.content = rebuild;
             changed = true;
           }
         }
       }
+      rebuilt.push(b);
+    } else {
+      rebuilt.push(b);
     }
     pi++;
+  }
+  if (changed) wire.content = rebuilt;
+  return changed;
+}
+
+// ---------------------------------------------------------------------------
+// Explicit cache_control breakpoint placement (§4.2B)
+// ---------------------------------------------------------------------------
+
+function countClientBreakpoints(body: Record<string, unknown>): number {
+  let count = 0;
+  const scan = (blocks: unknown): void => {
+    if (!Array.isArray(blocks)) return;
+    for (const b of blocks) {
+      if (b && typeof b === "object" && !Array.isArray(b) && (b as Record<string, unknown>).cache_control !== undefined) count++;
+    }
+  };
+  scan(body.system);
+  scan(body.tools);
+  const messages = body.messages;
+  if (Array.isArray(messages)) {
+    for (const m of messages) {
+      if (!m || typeof m !== "object" || Array.isArray(m)) continue;
+      scan((m as Record<string, unknown>).content);
+    }
+  }
+  return count;
+}
+
+function hasStaticBreakpoint(body: Record<string, unknown>): boolean {
+  const scan = (blocks: unknown): boolean =>
+    Array.isArray(blocks) &&
+    blocks.some((b) => b && typeof b === "object" && !Array.isArray(b) && (b as Record<string, unknown>).cache_control !== undefined);
+  return scan(body.system) || scan(body.tools);
+}
+
+function applyAnthropicCacheControl(req: CanonicalRequest, body: Record<string, unknown>): boolean {
+  if (req.protocol !== "anthropic-messages") return false;
+  // Only manage breakpoints when the engine computed a frozen-epoch tail index;
+  // an untouched request with no breakpoint stays lossless.
+  if (req.cacheBreakpointMessageIndex === undefined) return false;
+  let changed = false;
+  let breakpoints = countClientBreakpoints(body);
+  const add = (target: Record<string, unknown>): boolean => {
+    if (breakpoints >= 4 || target.cache_control !== undefined) return false;
+    target.cache_control = { type: "ephemeral" };
+    breakpoints++;
+    return true;
+  };
+
+  // Breakpoint 1 — static prefix (last tool / last system block), only when the
+  // client has not already marked a static breakpoint (avoid double-marking).
+  let placedStatic = false;
+  if (!hasStaticBreakpoint(body)) {
+    if (Array.isArray(body.tools) && body.tools.length > 0) {
+      const last = body.tools[body.tools.length - 1] as Record<string, unknown>;
+      if (last && typeof last === "object") placedStatic = add(last);
+    }
+    if (!placedStatic && Array.isArray(body.system) && body.system.length > 0) {
+      const last = body.system[body.system.length - 1] as Record<string, unknown>;
+      if (last && typeof last === "object") placedStatic = add(last);
+    }
+    if (!placedStatic && typeof body.system === "string" && breakpoints < 4 && (!Array.isArray(body.tools) || body.tools.length === 0)) {
+      // Promote a bare string system to a text block with a breakpoint.
+      body.system = [{ type: "text", text: body.system, cache_control: { type: "ephemeral" } }];
+      breakpoints++;
+      placedStatic = true;
+    }
+  }
+  changed = changed || placedStatic;
+
+  // Breakpoint 2 — frozen epoch tail.
+  const idx = req.cacheBreakpointMessageIndex;
+  if (idx !== undefined && Number.isInteger(idx) && Array.isArray(body.messages)) {
+    const target = body.messages[idx];
+    if (target && typeof target === "object" && !Array.isArray(target)) {
+      const content = (target as Record<string, unknown>).content;
+      if (Array.isArray(content) && content.length > 0) {
+        const last = content[content.length - 1] as Record<string, unknown>;
+        // Never place a breakpoint on a thinking block (Anthropic rejects it).
+        if (last && typeof last === "object" && last.type !== "thinking" && last.type !== "redacted_thinking") {
+          changed = add(last) || changed;
+        }
+      }
+    }
   }
   return changed;
 }

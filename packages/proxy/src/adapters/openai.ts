@@ -178,6 +178,7 @@ export const openaiAdapter: ProtocolAdapter = {
           const w = wireMessages[i];
           if (w && typeof w === "object" && !Array.isArray(w)) {
             if (patchChatContent(w as Record<string, unknown>, cm)) changed = true;
+            if (patchChatToolCalls(w as Record<string, unknown>, cm)) changed = true;
           }
         });
       }
@@ -513,23 +514,63 @@ function patchChatContent(wire: Record<string, unknown>, cm: CanonicalMessage): 
   if (Array.isArray(wire.content)) {
     let changed = false;
     let pi = 0;
+    const rebuilt: unknown[] = [];
     for (const wp of wire.content) {
-      if (wp && typeof wp === "object" && !Array.isArray(wp)) {
-        const t = (wp as Record<string, unknown>).type;
-        const cp = cm.parts[pi];
-        if ((t === "text" || t === "input_text" || t === "output_text") && cp && cp.kind === "text") {
-          const wtext = (wp as Record<string, unknown>).text;
-          if (typeof wtext === "string" && cp.text !== wtext) {
-            (wp as Record<string, unknown>).text = cp.text;
-            changed = true;
-          }
-        }
-        pi++;
+      // Non-object parts are skipped by decode() without pushing a part — do
+      // NOT advance pi here or the canonical index desyncs.
+      if (!wp || typeof wp !== "object" || Array.isArray(wp)) {
+        rebuilt.push(wp);
+        continue;
       }
+      const t = (wp as Record<string, unknown>).type;
+      const cp = cm.parts[pi];
+      if (cp && cp.kind === "text" && (t === "text" || t === "input_text" || t === "output_text")) {
+        const wtext = (wp as Record<string, unknown>).text;
+        if (typeof wtext === "string" && cp.text !== wtext) {
+          (wp as Record<string, unknown>).text = cp.text;
+          changed = true;
+        }
+        rebuilt.push(wp);
+      } else if (cp && cp.kind === "text" && (t === "image_url" || t === "input_image" || t === "output_image")) {
+        // Phase B Class 1: an evicted image became a text stub.
+        rebuilt.push({ type: "text", text: cp.text });
+        changed = true;
+      } else {
+        rebuilt.push(wp);
+      }
+      pi++;
     }
+    if (changed) wire.content = rebuilt;
     return changed;
   }
   return false;
+}
+
+/** Re-serialize folded assistant `tool_calls[].function.arguments` (Phase B Class 3). */
+function patchChatToolCalls(wire: Record<string, unknown>, cm: CanonicalMessage): boolean {
+  const wireCalls = wire.tool_calls;
+  if (!Array.isArray(wireCalls)) return false;
+  let changed = false;
+  let ci = 0;
+  for (const tc of wireCalls) {
+    if (!tc || typeof tc !== "object" || Array.isArray(tc)) continue;
+    // Find the next canonical tool_call part.
+    let cp: CanonicalPart | undefined;
+    while (ci < cm.parts.length && cm.parts[ci].kind !== "tool_call") ci++;
+    cp = cm.parts[ci];
+    if (cp && cp.kind === "tool_call" && cp.folded === true && cp.argumentsObj) {
+      const fn = (tc as Record<string, unknown>).function;
+      const serialized = JSON.stringify(cp.argumentsObj);
+      if (fn && typeof fn === "object" && !Array.isArray(fn)) {
+        if ((fn as Record<string, unknown>).arguments !== serialized) {
+          (fn as Record<string, unknown>).arguments = serialized;
+          changed = true;
+        }
+      }
+    }
+    ci++;
+  }
+  return changed;
 }
 
 function patchResponsesItem(item: unknown, cm: CanonicalMessage): boolean {
@@ -548,22 +589,43 @@ function patchResponsesItem(item: unknown, cm: CanonicalMessage): boolean {
     if (Array.isArray(it.content)) {
       let changed = false;
       let pi = 0;
+      const rebuilt: unknown[] = [];
       for (const wp of it.content) {
-        if (wp && typeof wp === "object" && !Array.isArray(wp)) {
-          const t = (wp as Record<string, unknown>).type;
-          const cp = cm.parts[pi];
-          if ((t === "text" || t === "input_text" || t === "output_text") && cp && cp.kind === "text") {
-            const wtext = (wp as Record<string, unknown>).text;
-            if (typeof wtext === "string" && cp.text !== wtext) {
-              (wp as Record<string, unknown>).text = cp.text;
-              changed = true;
-            }
-          }
-          pi++;
+        if (!wp || typeof wp !== "object" || Array.isArray(wp)) {
+          rebuilt.push(wp);
+          continue;
         }
+        const t = (wp as Record<string, unknown>).type;
+        const cp = cm.parts[pi];
+        if (cp && cp.kind === "text" && (t === "text" || t === "input_text" || t === "output_text")) {
+          const wtext = (wp as Record<string, unknown>).text;
+          if (typeof wtext === "string" && cp.text !== wtext) {
+            (wp as Record<string, unknown>).text = cp.text;
+            changed = true;
+          }
+          rebuilt.push(wp);
+        } else if (cp && cp.kind === "text" && (t === "input_image" || t === "output_image" || t === "image_url")) {
+          rebuilt.push({ type: "input_text", text: cp.text });
+          changed = true;
+        } else {
+          rebuilt.push(wp);
+        }
+        pi++;
       }
+      if (changed) it.content = rebuilt;
       return changed;
     }
+  }
+  if (type === "function_call") {
+    const p = cm.parts[0];
+    if (p && p.kind === "tool_call" && p.folded === true && p.argumentsObj) {
+      const serialized = JSON.stringify(p.argumentsObj);
+      if (it.arguments !== serialized) {
+        it.arguments = serialized;
+        return true;
+      }
+    }
+    return false;
   }
   if (type === "function_call_output") {
     const p = cm.parts[0];

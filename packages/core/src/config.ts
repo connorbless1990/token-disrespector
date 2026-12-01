@@ -7,7 +7,8 @@ import { existsSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { aliasLegacyEnv } from "./env.ts";
-import type { BudgetConfig, CcrConfig, EngineConfig, ResolvedEngineConfig } from "./types.ts";
+import type { CacheProfile } from "./ir.ts";
+import type { BudgetConfig, CcrConfig, EngineConfig, LocalConfig, RebaseConfig, ResolvedEngineConfig } from "./types.ts";
 
 export interface EnvLike {
   [key: string]: string | undefined;
@@ -65,6 +66,14 @@ export function resolveEngineConfig(
 
   const ccr: Partial<CcrConfig> = overrides.ccr ?? {};
   const budget: Partial<BudgetConfig> = overrides.budget ?? {};
+  const local: Partial<LocalConfig> = overrides.local ?? {};
+  const rebase: Partial<RebaseConfig> = overrides.rebase ?? {};
+
+  const profileRaw = (overrides.profile ?? env.TDS_PROFILE ?? "auto").toLowerCase();
+  const profile: CacheProfile | "auto" =
+    profileRaw === "short-ttl-cloud" || profileRaw === "persistent-cache" || profileRaw === "local-compute"
+      ? profileRaw
+      : "auto";
 
   return {
     minInputWords: overrides.minInputWords ?? envNum("TDS_MIN_INPUT_WORDS", 120),
@@ -86,6 +95,17 @@ export function resolveEngineConfig(
     budget: {
       enabled: budget.enabled ?? envBool("TDS_BUDGET", false),
       tokenBudget: budget.tokenBudget ?? envNum("TDS_TOKEN_BUDGET", 120_000),
+    },
+    profile,
+    local: {
+      maxActiveTokens: local.maxActiveTokens ?? envNum("TDS_LOCAL_MAX_TOKENS", 28_000),
+      idleRebaseSec: local.idleRebaseSec ?? envNum("TDS_LOCAL_IDLE_REBASE_SEC", 60),
+    },
+    rebase: {
+      imageMaxAgeTurns: rebase.imageMaxAgeTurns ?? envNum("TDS_REBASE_IMG_AGE", 2),
+      toolArgMaxAgeTurns: rebase.toolArgMaxAgeTurns ?? envNum("TDS_REBASE_ARGS_AGE", 3),
+      obsMaxAgeTurns: rebase.obsMaxAgeTurns ?? envNum("TDS_REBASE_OBS_AGE", 5),
+      minReclaimTokens: rebase.minReclaimTokens ?? envNum("TDS_REBASE_MIN_RECLAIM", 3_000),
     },
   };
 }

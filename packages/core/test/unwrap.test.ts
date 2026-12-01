@@ -10,7 +10,7 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { detectWrapper, detectLinePrefixes, detectAnyWrapper, reassembleWrapper } from "../src/unwrap.ts";
+import { detectWrapper, detectLinePrefixes, detectAnyWrapper, reassembleWrapper, detectDshRead, detectClaudeNumbered, detectCodexShell, detectDshGrep } from "../src/unwrap.ts";
 
 // ---------------------------------------------------------------------------
 // span wrapper: leading path header
@@ -165,4 +165,73 @@ test("reassembleWrapper: span preserves exact layout", () => {
   assert.equal(out, prefix + shrunk + suffix);
   assert.ok(out.startsWith("/p/q.json\n"));
   assert.ok(out.endsWith("saved to /tmp/s.txt]"));
+});
+
+// ---------------------------------------------------------------------------
+// v2 wrappers: DSH, ripgrep summary, Claude Code arrows, Codex shell
+// ---------------------------------------------------------------------------
+
+test("DSH read: <path>/<type>/<content> with N: numbered body + footer extracts filePath/lineRange", () => {
+  const body = Array.from({ length: 60 }, (_, i) => `const value${i} = ${i};`).join("\n");
+  const numbered = body.split("\n").map((l, i) => `${i + 1}: ${l}`).join("\n");
+  const text = `<path>/repo/src/main.ts</path>\n<type>file</type>\n<content>\n${numbered}\n(Showing lines 1-60 of 200...)\n</content>\n`;
+  const spec = detectDshRead(text);
+  assert.ok(spec, "must detect the DSH read wrapper");
+  assert.equal(spec!.kind, "dshts-read");
+  assert.equal(spec!.filePath, "/repo/src/main.ts");
+  assert.deepEqual(spec!.lineRange, { start: 1, end: 60, total: 200 });
+  assert.equal(spec!.truncated, true);
+  assert.equal(spec!.inner, body, "line numbers stripped for routing");
+  // Lossless when unchanged: re-numbered exactly.
+  assert.equal(reassembleWrapper(spec!, spec!.inner), text);
+});
+
+test("DSH read: (End of file - total N lines) footer sets lineRange", () => {
+  const body = Array.from({ length: 40 }, (_, i) => `line ${i}`).join("\n");
+  const numbered = body.split("\n").map((l, i) => `${i + 1}: ${l}`).join("\n");
+  const text = `<path>a/b.ts</path>\n<type>file</type>\n<content>\n${numbered}\n(End of file - total 40 lines)\n</content>`;
+  const spec = detectDshRead(text);
+  assert.ok(spec);
+  assert.equal(spec!.filePath, "a/b.ts");
+  assert.equal(spec!.lineRange?.total, 40);
+  assert.equal(spec!.lineRange?.start, 1);
+});
+
+test("ripgrep: Found N matches summary header is detected and preserved", () => {
+  const matches = Array.from({ length: 30 }, (_, i) => `src/a.ts:${i + 1}:match ${i} in a`).join("\n");
+  const text = `Found 30 matches\n${matches}`;
+  const spec = detectDshGrep(text);
+  assert.ok(spec, "must detect the Found N matches header");
+  assert.equal(spec!.kind, "dsh-grep");
+  assert.equal(spec!.inner, matches);
+  assert.equal(reassembleWrapper(spec!, matches), text);
+});
+
+test("Claude Code: cat -n arrow prefixes are detected and stripped for routing", () => {
+  const lines = Array.from({ length: 60 }, (_, i) => `  ${i + 1}→const value${i} = compute(${i});`);
+  const text = lines.join("\n");
+  const spec = detectClaudeNumbered(text);
+  assert.ok(spec, "must detect arrow-numbered lines");
+  assert.equal(spec!.kind, "claude-numbered");
+  assert.equal(spec!.numbered, true);
+  assert.ok(spec!.inner.startsWith("const value0 = compute(0);"));
+  assert.ok(!spec!.inner.includes("→"));
+});
+
+test("Codex CLI: shell wrapper (Command exited / Wall time / Output) is detected", () => {
+  const output = Array.from({ length: 80 }, (_, i) => `2026-01-01 INFO job ${i} ok`).join("\n");
+  const text = `Chunk ID: abc123\nCommand exited with code 0\nWall time: 1.2s\nOutput:\n${output}\nChunk ID: abc123\n`;
+  const spec = detectCodexShell(text);
+  assert.ok(spec, "must detect the codex shell wrapper");
+  assert.equal(spec!.kind, "codex-shell");
+  assert.equal(spec!.inner, output);
+  assert.equal(reassembleWrapper(spec!, output), text);
+});
+
+test("span wrapper now carries normalized filePath metadata", () => {
+  const doc = JSON.stringify({ items: Array.from({ length: 300 }, (_, i) => ({ id: i })) }, null, 2);
+  const text = `/tmp/dump.json\n${doc}`;
+  const spec = detectWrapper(text);
+  assert.equal(spec!.filePath, "/tmp/dump.json");
+  assert.equal(spec!.path, "/tmp/dump.json");
 });

@@ -353,6 +353,9 @@ async function cmdProxy(args: string[]): Promise<number> {
     port: flagNumber(flags, "port") ?? DEFAULT_PORT,
     ccr: typeof flags.ccr === "string" ? (flags.ccr as string) : undefined,
     budget: flagNumber(flags, "budget"),
+    profile: typeof flags.profile === "string" ? (flags.profile as string) : undefined,
+    maxTokens: flagNumber(flags, "max-tokens"),
+    localMaxTokens: flagNumber(flags, "local-max-tokens"),
   });
   return 0;
 }
@@ -362,6 +365,7 @@ async function cmdStats(args: string[]): Promise<number> {
   return runStats({
     days: flagNumber(flags, "days") ?? 7,
     model: typeof flags.model === "string" ? (flags.model as string) : undefined,
+    profile: typeof flags.profile === "string" ? (flags.profile as string) : undefined,
   });
 }
 
@@ -408,18 +412,21 @@ Usage:
                                      [--copilot PATH] [--lane native|byok]
                                      [--dsh] [--dsh-home DIR] [--dsh-upstream URL]
   tds proxy [--port N] [--ccr on|off] [--budget N]
-  tds stats [--days 7] [--model M]
+              [--profile auto|short-ttl-cloud|persistent-cache|local-compute]
+              [--max-tokens N] [--local-max-tokens N]
+  tds stats [--days 7] [--model M] [--profile P]
   tds simulate --file prompt.json  offline engine run (no network)
   tds retrieve <hash> [maxChars]   fetch a compressed original from CCR
 
 Environment:
   TDS_HOME            base dir (default ~/.ctxroom): cache/ + stats/
+  TDS_PROFILE         auto|short-ttl-cloud|persistent-cache|local-compute
+  TDS_LOCAL_MAX_TOKENS  active context ceiling for local-compute (default 28000)
+  TDS_LOCAL_IDLE_REBASE_SEC  optional local idle rebase threshold (default 60)
+  TDS_UPSTREAM_URL    where the PROXY forwards (any OpenAI/Anthropic/Gemini base)
   TDS_COPILOT_PATH    where the copilot binary lives (same as --copilot)
   TDS_COPILOT_LANE    native|byok — same as --lane (local models: byok)
-  TDS_COPILOT_API_URL where the PROXY forwards (upstream) — e.g. a local
-                          OpenAI-compatible endpoint like http://localhost:8000
   TDS_CCR             on|off (default on) — off disables lossy compression
-  TDS_BUDGET / TDS_TOKEN_BUDGET  aggressive history compression
   TDS_MIN_INPUT_WORDS blocks below this many words are never compressed
   GITHUB_COPILOT_ENTERPRISE_URL / _DOMAIN, GITHUB_COPILOT_ACCOUNT
   NODE_EXTRA_CA_CERTS     corporate TLS roots (honored by the proxy's fetch)

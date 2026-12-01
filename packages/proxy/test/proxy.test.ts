@@ -566,3 +566,121 @@ test("200 MiB body streams through byte-identical (oversized bypass)", { timeout
     await rm(home, { recursive: true, force: true }).catch(() => {});
   }
 });
+
+// ---------------------------------------------------------------------------
+// Closed loop (I12): response usage → engine.observeUsage → /health
+// ---------------------------------------------------------------------------
+
+test("closed loop: upstream usage feeds the CacheModel and surfaces in /health", async () => {
+  const home = mkdtempSync(join(tmpdir(), "tds-closed-loop-"));
+  const captured: string[] = [];
+  const upstream = createServer((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on("data", (c) => chunks.push(c));
+    req.on("end", () => {
+      captured.push(Buffer.concat(chunks).toString("utf8"));
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({
+        id: "chatcmpl-1",
+        object: "chat.completion",
+        model: "m",
+        choices: [{ index: 0, message: { role: "assistant", content: "ok" }, finish_reason: "stop" }],
+        usage: { prompt_tokens: 1000, completion_tokens: 50, total_tokens: 1050, prompt_tokens_details: { cached_tokens: 600 } },
+      }));
+    });
+  });
+  const upstreamPort = await new Promise<number>((resolve) => upstream.listen(0, "127.0.0.1", () => resolve((upstream.address() as { port: number }).port)));
+
+  const cfg = resolveEngineConfig({ ccr: { enabled: true, dir: join(home, "cache") }, profile: "short-ttl-cloud" }, {} as NodeJS.ProcessEnv);
+  const engine = new Engine(cfg, { ccr: new CcrStore({ dir: join(home, "cache") }) });
+  const stats = new StatsWriter(join(home, "stats"), home);
+  const proxy = await startProxy({ port: 0, env: {}, upstreamBase: `http://127.0.0.1:${upstreamPort}`, engine, stats });
+
+  const sys = { role: "system", content: "You are a helpful assistant. This system prompt has enough words to be a stable, byte-identical prefix across turns." };
+  const turn1User = { role: "user", content: "What is the cache hit rate of this conversation?" };
+  try {
+    // Turn 1 establishes the frozen prefix.
+    await fetch(`http://127.0.0.1:${proxy.port}/chat/completions`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ model: "m", messages: [sys, turn1User] }),
+    });
+    // Turn 2 reuses the same prefix (clean warm turn → observation registers).
+    await fetch(`http://127.0.0.1:${proxy.port}/chat/completions`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ model: "m", messages: [sys, turn1User, { role: "assistant", content: "ok" }, { role: "user", content: "and now?" }] }),
+    });
+
+    const health = await waitFor(async () => {
+      const r = await fetch(`http://127.0.0.1:${proxy.port}/health`);
+      if (!r.ok) return null;
+      const j = (await r.json()) as { ok: boolean; sessions: number; models: Record<string, { observations: number }> };
+      return Object.values(j.models).some((m) => m.observations >= 1) ? j : null;
+    });
+
+    assert.equal(health.ok, true);
+    const model = health.models["local:m"];
+    assert.ok(model, "closed-loop observation must create a model state");
+    assert.ok(model.observations >= 1, "clean warm turn records an observation (I12)");
+    assert.equal(health.sessions >= 1, true, "sessions counter reflects the session");
+    assert.equal(captured.length, 2, "both turns forwarded upstream");
+  } finally {
+    await proxy.close();
+    await new Promise<void>((r) => upstream.close(() => r()));
+    await rm(home, { recursive: true, force: true }).catch(() => {});
+  }
+});
+
+test("local-compute stats rows record $0 dollar accounting", async () => {
+  const home = mkdtempSync(join(tmpdir(), "tds-local-dollars-"));
+  const upstream = createServer((req, res) => {
+    req.on("data", () => {});
+    req.on("end", () => {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({
+        id: "chatcmpl-1",
+        object: "chat.completion",
+        model: "m",
+        choices: [{ index: 0, message: { role: "assistant", content: "ok" }, finish_reason: "stop" }],
+        usage: { prompt_tokens: 1000, completion_tokens: 50, total_tokens: 1050, prompt_tokens_details: { cached_tokens: 600 } },
+      }));
+    });
+  });
+  const upstreamPort = await new Promise<number>((resolve) => upstream.listen(0, "127.0.0.1", () => resolve((upstream.address() as { port: number }).port)));
+
+  // Loopback upstream ⇒ auto profile resolves to local-compute.
+  const cfg = resolveEngineConfig({ ccr: { enabled: true, dir: join(home, "cache") } }, {} as NodeJS.ProcessEnv);
+  const engine = new Engine(cfg, { ccr: new CcrStore({ dir: join(home, "cache") }) });
+  const stats = new StatsWriter(join(home, "stats"), home);
+  const proxy = await startProxy({ port: 0, env: {}, upstreamBase: `http://127.0.0.1:${upstreamPort}`, engine, stats });
+  try {
+    await fetch(`http://127.0.0.1:${proxy.port}/chat/completions`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ model: "m", messages: [{ role: "user", content: "hello local" }] }),
+    });
+    const row = await waitFor(async () => {
+      const files = await readdir(join(home, "stats")).catch(() => [] as string[]);
+      for (const f of files) {
+        const lines = (await readFile(join(home, "stats", f), "utf8").catch(() => "")).split("\n").filter(Boolean);
+        for (const l of lines) {
+          try {
+            const s = JSON.parse(l) as Record<string, unknown>;
+            if (s.model === "m") return s;
+          } catch { /* skip */ }
+        }
+      }
+      return null;
+    });
+    assert.equal(row.profile, "local-compute");
+    assert.equal(row.estimatedCostRawUsd, 0);
+    assert.equal(row.estimatedCostBilledUsd, 0);
+    assert.equal(row.cacheBustPenaltyUsd, 0);
+    assert.equal(row.estNetUsdSaved, 0);
+  } finally {
+    await proxy.close();
+    await new Promise<void>((r) => upstream.close(() => r()));
+    await rm(home, { recursive: true, force: true }).catch(() => {});
+  }
+});

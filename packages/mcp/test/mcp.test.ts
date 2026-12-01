@@ -350,3 +350,85 @@ test("registry manifest agrees with the published package", () => {
   assert.equal(server.packages[0]?.identifier, pkg.name);
   assert.equal(server.packages[0]?.version, pkg.version);
 });
+
+// ---------------------------------------------------------------------------
+// v2 kinds: tool_args / image retrieval + enriched tds_stats
+// ---------------------------------------------------------------------------
+
+test("tds_retrieve: tool_args returns pretty-printed JSON", async () => {
+  const { home, store } = await makeHome();
+  const args = JSON.stringify({ file_path: "/src/a.ts", content: "line1\nline2", line: 42 });
+  const hash = await store.store(args, { kind: "tool_args", toolName: "write" });
+  const client = new Client({ TDS_HOME: home });
+  try {
+    const res = (await client.rpc("tools/call", { name: "tds_retrieve", arguments: { hash: hash! } })) as {
+      content: { type: string; text: string }[];
+      isError?: boolean;
+    };
+    assert.equal(res.isError, undefined);
+    assert.equal(res.content[0].text, JSON.stringify(JSON.parse(args), null, 2));
+  } finally {
+    await client.close();
+    await rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("tds_retrieve: image returns a text summary plus an image block when includeData", async () => {
+  const { home, store } = await makeHome();
+  const bytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4]);
+  const hash = await store.store(bytes, { kind: "image", mimeType: "image/png", width: 2, height: 2 });
+  const client = new Client({ TDS_HOME: home });
+  try {
+    const noData = (await client.rpc("tools/call", { name: "tds_retrieve", arguments: { hash: hash! } })) as {
+      content: { type: string; text?: string }[];
+    };
+    assert.equal(noData.content.length, 1, "no image block without includeData");
+    assert.match(noData.content[0].text ?? "", /\[tds:image image\/png 2×2/);
+
+    const withData = (await client.rpc("tools/call", { name: "tds_retrieve", arguments: { hash: hash!, includeData: true } })) as {
+      content: { type: string; text?: string; data?: string; mimeType?: string }[];
+    };
+    assert.equal(withData.content.length, 2);
+    assert.equal(withData.content[0].type, "text");
+    assert.equal(withData.content[1].type, "image");
+    assert.equal(withData.content[1].mimeType, "image/png");
+    assert.equal(withData.content[1].data, bytes.toString("base64"));
+  } finally {
+    await client.close();
+    await rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("tds_stats: reports byKind breakdown plus dollar and rebase/peak summary", async () => {
+  const { home, store } = await makeHome();
+  await store.store("text blob", { kind: "text" });
+  await store.store("text blob 2", { kind: "text" });
+  await store.store(Buffer.from([1, 2, 3]), { kind: "image", mimeType: "image/png" });
+  await store.store('{"a":1}', { kind: "tool_args", toolName: "read" });
+
+  const day = new Date().toISOString().slice(0, 10);
+  await writeFile(
+    join(home, "stats", `${day}.jsonl`),
+    JSON.stringify({
+      ts: `${day}T10:00:00.000Z`, project: "p", model: "m", path: "/chat/completions",
+      tokensBefore: 1000, tokensAfter: 400, tokensSaved: 600,
+      estimatedCostRawUsd: 0.003, estimatedCostBilledUsd: 0.0012,
+      cacheBustPenaltyUsd: 0.00036, estNetUsdSaved: 0.00144,
+      rebaseTriggered: true, activeContextTokens: 4200, transforms: [], ccrStored: 1, ms: 5,
+    }) + "\n",
+    "utf8"
+  );
+  const client = new Client({ TDS_HOME: home });
+  try {
+    const res = (await client.rpc("tools/call", { name: "tds_stats", arguments: {} })) as { content: { text: string }[]; isError?: boolean };
+    assert.equal(res.isError, undefined);
+    const out = res.content[0].text;
+    assert.match(out, /4 entries/);
+    assert.match(out, /breakdown: text 2, image 1, tool_args 1/);
+    assert.match(out, /Estimated \$: raw \$0\.00 → billed \$0\.00/);
+    assert.match(out, /Rebases: 1; peak active context: 4200 tok/);
+  } finally {
+    await client.close();
+    await rmSync(home, { recursive: true, force: true });
+  }
+});

@@ -53,20 +53,58 @@ test("log: ≥60%; the FATAL line survives verbatim", () => {
   assert.ok(out!.includes("expected 120_000 to be less than 120_000"), "error detail must survive");
 });
 
-test("search: ≥25%; file:line references and referenced files survive", () => {
+test("search: ≥25%; grouped-by-file output preserves every path and referenced files", () => {
   const c = new SearchCrusher();
   const inText = corpus("ripgrep.txt");
-  const out = c.compress(inText, { referencedPaths: ["packages/core/src/engine.ts"] });
+  const refPath = "packages/cli/src/server.ts";
+  const out = c.compress(inText, { referencedPaths: [refPath] });
   assert.ok(out, "must compress");
   assert.ok(ratio(inText, out) >= 0.25, `ratio ${ratio(inText, out).toFixed(3)}`);
-  // every path named in the input still appears in the output
+  // Every path named in the input still appears as a grouped header.
   const inPaths = new Set(inText.split("\n").map((l) => l.split(":")[0]).filter(Boolean));
-  const outPaths = new Set(out!.split("\n").map((l) => l.split(":")[0]).filter(Boolean));
-  for (const p of inPaths) assert.ok(outPaths.has(p), `path lost: ${p}`);
-  // referenced file's matches must all survive
-  const inRef = inText.split("\n").filter((l) => l.startsWith("packages/core/src/engine.ts:")).length;
-  const outRef = out!.split("\n").filter((l) => l.startsWith("packages/core/src/engine.ts:")).length;
-  assert.ok(outRef >= Math.min(15, inRef), `referenced file matches: ${inRef} in, ${outRef} out`);
+  const outHeaders = new Set(out!.split("\n").filter((l) => !/^\s/.test(l) && !l.includes("[tds:")).map((l) => l.trim()));
+  for (const p of inPaths) assert.ok(outHeaders.has(p), `path lost: ${p}`);
+  // Referenced file: its matches all survive (exempt from the per-file cap),
+  // rendered as indented `line: snippet` rows under a single header.
+  const lines = out!.split("\n");
+  const refIdx = lines.findIndex((l) => l === refPath);
+  assert.ok(refIdx >= 0, "referenced file header present");
+  let refRows = 0;
+  for (let i = refIdx + 1; i < lines.length && /^\s+\d+:/.test(lines[i]); i++) refRows++;
+  const inRef = inText.split("\n").filter((l) => l.startsWith(`${refPath}:`)).length;
+  // Referenced matches survive modulo intra-file dedup (identical contents
+  // collapse, which is safe) — so assert they are not capped away.
+  assert.ok(refRows >= 10 && refRows <= inRef, `referenced file matches survive (${inRef} in, ${refRows} out)`);
+});
+
+test("search: parses grouped-by-file ripgrep input and emits grouped output", () => {
+  const c = new SearchCrusher();
+  const grouped = [
+    "src/a.ts",
+    "12: match a one",
+    "45: match a two",
+    "src/b.ts",
+    "3: match b one",
+  ].join("\n") + "\n" + Array.from({ length: 12 }, (_, i) => `src/c.ts\n${i + 1}: c match ${i}`).join("\n");
+  const out = c.compress(grouped, NO_CTX);
+  assert.ok(out, "grouped input must compress");
+  const lines = out!.split("\n");
+  assert.ok(lines.includes("src/a.ts") && lines.includes("src/b.ts") && lines.includes("src/c.ts"), "each file header once");
+  assert.ok(lines.some((l) => /^\s+12: match a one/.test(l)), "indented line: snippet rows");
+  assert.ok(out!.length < grouped.length, "must shrink");
+});
+
+test("code: skips files explicitly referenced in the latest user turn", () => {
+  const c = new CodeCompressor();
+  const inText = corpus("code.ts");
+  const out = c.compress(inText, { referencedPaths: ["code.ts"], fileHint: "code.ts" });
+  assert.equal(out, null, "referenced file must not be crushed");
+});
+
+test("code: only fires on large reference dumps (>= 80 lines)", () => {
+  const c = new CodeCompressor();
+  const small = Array.from({ length: 79 }, (_, i) => `const v${i} = ${i};`).join("\n");
+  assert.equal(c.compress(small, NO_CTX), null, "under 80 lines must not fire");
 });
 
 test("diff: ≥40%; whole files keep every hunk + change line, reduced files keep header + tally", () => {
@@ -138,6 +176,16 @@ test("router: every retained corpus file routes to a compressor that wins", () =
     }
     assert.ok(won, `${f} must be compressible via route ${r.type}`);
   }
+});
+
+test("router: grouped-by-file ripgrep routes to search (not text)", () => {
+  const router = ContentRouter.create();
+  const grouped = Array.from({ length: 20 }, (_, i) => `src/a.ts\n${i + 1}: match ${i} in a.ts`).join("\n");
+  const r = router.route(grouped);
+  assert.equal(r.type, "search");
+  assert.ok(r.candidates.includes(router.compressors.search), "SearchCrusher must be a candidate");
+  const out = router.compressors.search.compress(grouped, NO_CTX);
+  assert.ok(out !== null && out.length < grouped.length, "grouped ripgrep must compress");
 });
 
 test("invariants: no compressor may grow its input (I3)", () => {

@@ -544,7 +544,7 @@ test("doctor: healthy environment → all items ok, not broken", async () => {
       home,
       copilotPath: stub,
       scan: { supported: true, markers: { COPILOT_API_URL: true, COPILOT_PROVIDER_BASE_URL: true }, bundlePath: stub, filesScanned: 1 },
-      env: { ...process.env, TDS_HOME: home, GH_TOKEN: "ghp_test" } as Record<string, string | undefined>,
+      env: { ...process.env, TDS_HOME: home, GH_TOKEN: "ghp_test", DSH_HOME: join(home, "no-dsh") } as Record<string, string | undefined>,
     });
     for (const item of report.items) {
       assert.ok(item.ok, `${item.label} should pass: ${item.detail}`);
@@ -912,7 +912,8 @@ test("runStats: aggregates the local JSONL", async () => {
       assert.match(out, /2 request/);
       assert.match(out, /33\.3%/); // 1000 saved of 3000
       assert.match(out, /gpt-test/);
-      assert.match(out, /demo/);
+      assert.match(out, /estimated provider-billed dollars/);
+      assert.match(out, /context & latency/);
     } finally {
       console.log = origLog;
     }
@@ -926,3 +927,46 @@ async function writeMcpOriginal(p: string): Promise<void> {
   await mkdir(join(p, ".."), { recursive: true });
   await writeFile(p, '{\n  "userTheme": "dark"\n}\n');
 }
+
+// ---------------------------------------------------------------------------
+// v2 proxy flags + env: --profile / --max-tokens / TDS_PROFILE / TDS_LOCAL_MAX_TOKENS
+// ---------------------------------------------------------------------------
+
+test("parseArgs: --profile, --max-tokens, and --local-max-tokens wire through", () => {
+  const { flags } = parseArgs(["proxy", "--profile", "local-compute", "--max-tokens", "4000", "--local-max-tokens", "5000"]);
+  assert.equal(flags.profile, "local-compute");
+  assert.equal(flags["max-tokens"], "4000");
+  assert.equal(flags["local-max-tokens"], "5000");
+});
+
+test("resolveProfile: flag beats TDS_PROFILE env beats default", async () => {
+  const { resolveProfile } = await import("../src/commands.ts");
+  const prev = process.env.TDS_PROFILE;
+  try {
+    delete process.env.TDS_PROFILE;
+    assert.equal(resolveProfile({}), "auto", "default is auto");
+    assert.equal(resolveProfile({ profile: "persistent-cache" }), "persistent-cache", "flag wins");
+    assert.equal(resolveProfile({ profile: "bogus" }), "auto", "unknown profile falls back to auto");
+
+    process.env.TDS_PROFILE = "short-ttl-cloud";
+    assert.equal(resolveProfile({}), "short-ttl-cloud", "env supplies the profile");
+    assert.equal(resolveProfile({ profile: "local-compute" }), "local-compute", "flag still beats env");
+  } finally {
+    if (prev === undefined) delete process.env.TDS_PROFILE;
+    else process.env.TDS_PROFILE = prev;
+  }
+});
+
+test("resolveEngineConfig: TDS_PROFILE and TDS_LOCAL_MAX_TOKENS env feed the engine config", async () => {
+  const { resolveEngineConfig } = await import("@token-disrespector/core");
+  const env = {
+    ...process.env,
+    TDS_PROFILE: "persistent-cache",
+    TDS_LOCAL_MAX_TOKENS: "12345",
+    TDS_LOCAL_IDLE_REBASE_SEC: "90",
+  } as NodeJS.ProcessEnv;
+  const cfg = resolveEngineConfig({}, env);
+  assert.equal(cfg.profile, "persistent-cache");
+  assert.equal(cfg.local.maxActiveTokens, 12345);
+  assert.equal(cfg.local.idleRebaseSec, 90);
+});

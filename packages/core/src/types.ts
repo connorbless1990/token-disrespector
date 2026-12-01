@@ -5,6 +5,7 @@
  * part-array content). Wire-neutral conversation types live in `ir.ts`; the
  * protocol adapters decode/encode between wire shapes and `CanonicalRequest`.
  */
+import type { CacheProfile } from "./ir.ts";
 import type { WrapperSpec } from "./unwrap.ts";
 
 /** One part of a message content array. */
@@ -150,6 +151,26 @@ export interface BudgetConfig {
   tokenBudget?: number;
 }
 
+/** Phase B atomic-rebase tuning knobs (env: TDS_REBASE_*). */
+export interface RebaseConfig {
+  /** Minimum turn age before an image is eligible for Class 1 eviction. */
+  imageMaxAgeTurns: number;
+  /** Minimum turn age before large assistant tool_call args fold (Class 3). */
+  toolArgMaxAgeTurns: number;
+  /** Minimum turn age before a tool observation is eligible for Class 4 aging. */
+  obsMaxAgeTurns: number;
+  /** Minimum reclaimable tokens before any atomic rebase fires. */
+  minReclaimTokens: number;
+}
+
+/** local-compute Context-Ceiling settings (env: TDS_LOCAL_*). */
+export interface LocalConfig {
+  /** Active context ceiling for local-compute (default 28_000). */
+  maxActiveTokens: number;
+  /** Optional idle rebase threshold (sec); 0 disables. */
+  idleRebaseSec: number;
+}
+
 /** Engine configuration (resolved from defaults + env + explicit overrides). */
 export interface EngineConfig {
   /** Blocks below this many words are never compressed (invariant I4). Default 120. */
@@ -165,6 +186,10 @@ export interface EngineConfig {
   maxBlockChars: number;
   ccr: CcrConfig;
   budget: BudgetConfig;
+  /** Cache regime override: `auto` | `short-ttl-cloud` | `persistent-cache` | `local-compute`. */
+  profile: CacheProfile | "auto";
+  local: LocalConfig;
+  rebase: RebaseConfig;
 }
 
 /** Resolved runtime configuration (all fields concrete). */
@@ -183,5 +208,16 @@ export interface ResolvedEngineConfig {
   budget: {
     enabled: boolean;
     tokenBudget: number;
+  };
+  profile: CacheProfile | "auto";
+  local: {
+    maxActiveTokens: number;
+    idleRebaseSec: number;
+  };
+  rebase: {
+    imageMaxAgeTurns: number;
+    toolArgMaxAgeTurns: number;
+    obsMaxAgeTurns: number;
+    minReclaimTokens: number;
   };
 }
