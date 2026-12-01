@@ -15,6 +15,33 @@ tds copilot -p "hi"  # run the Copilot CLI through it
 tds stats            # see what you saved
 ```
 
+### Use it as an MCP server
+
+Compression shrinks what goes *to* the model. This server is how the model gets
+the originals *back*: when it needs a block that was replaced by a
+`[tds:compressed …]` marker, it calls a tool with the handle and receives the
+exact original bytes. Any MCP client can use it.
+
+```json
+{
+  "mcpServers": {
+    "tds": {
+      "command": "npx",
+      "args": ["-y", "@token-disrespector/mcp"]
+    }
+  }
+}
+```
+
+| Tool | What it does |
+|---|---|
+| `tds_retrieve` | the byte-exact original for a compressed-block handle |
+| `tds_stats` | cache size and per-day token savings |
+
+The server is local `stdio` only — it reads the same `~/.ctxroom` cache the proxy
+writes, so both must run as the same user. It reports itself as
+`{"name": "tds", "version": "1.0.1"}` and needs nothing but Node 20 or newer.
+
 A tool that makes AI coding agents use fewer words.
 
 It sits between two programs:
