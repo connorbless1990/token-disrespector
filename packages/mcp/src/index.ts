@@ -40,13 +40,38 @@ export const TOOLS: ToolSpec[] = [
   {
     name: "tds_retrieve",
     description:
-      "Retrieve the exact original text of a block that tds compressed. Pass the 12-hex hash from a [tds:compressed …] marker in the conversation. Returns byte-exact content (windowed for large blocks).",
+      "Fetch the byte-exact original text of a block that tds compressed. " +
+      "When a tool result, file dump, log or search output in the conversation has been " +
+      "replaced by a [tds:compressed <hash> · ...] marker, call this with that handle to read " +
+      "what was actually there. Call it before answering any question that depends on specific " +
+      "detail — line numbers, ids, timestamps, error text, exact wording — because the compressed " +
+      "form is a summary and drops those. Returns the original bytes unchanged. Large originals " +
+      "come back windowed: if the response ends mid-document, call again with offset set to the " +
+      "number of characters already received. Returns a not-found message when the handle was " +
+      "evicted by TTL or was written under a different TDS_HOME.",
     inputSchema: {
       type: "object",
       properties: {
-        hash: { type: "string", description: "The 12-hex CCR hash from the marker" },
-        maxChars: { type: "number", description: "Maximum characters to return (default 20000)" },
-        offset: { type: "number", description: "Character offset for continuation reads (default 0)" },
+        hash: {
+          type: "string",
+          description:
+            "Handle taken from the marker: 12 lowercase hex characters, e.g. \"04e77bdc60ce\".",
+          pattern: "^[0-9a-f]{12}$",
+        },
+        maxChars: {
+          type: "number",
+          description:
+            "Maximum characters to return in this call. Default 20000. Raise it when you know " +
+            "the original is small and you want it in one read.",
+          default: 20000,
+        },
+        offset: {
+          type: "number",
+          description:
+            "Character offset to resume from. Default 0. Used to page through an original " +
+            "larger than maxChars; set it to the number of characters already returned.",
+          default: 0,
+        },
       },
       required: ["hash"],
       additionalProperties: false,
@@ -55,7 +80,11 @@ export const TOOLS: ToolSpec[] = [
   {
     name: "tds_stats",
     description:
-      "tds savings statistics: CCR cache size (entries/bytes) and per-day token totals (before/after/saved) from the local stats log.",
+      "Report what tds has saved on this machine: cache entry count and total bytes, plus " +
+      "per-day token totals before compression, after compression and saved, read from the local " +
+      "stats log. Use it to answer questions like 'how much has this saved so far?' or to check " +
+      "that the proxy is recording traffic at all. Read-only, takes no arguments, and never " +
+      "modifies the cache.",
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
   },
 ];
