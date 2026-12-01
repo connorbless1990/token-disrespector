@@ -329,3 +329,24 @@ test("SERVER_INFO.version matches package.json", () => {
   assert.equal(SERVER_INFO.name, "tds");
   assert.equal(SERVER_INFO.version, pkg.version);
 });
+
+test("registry manifest agrees with the published package", () => {
+  // The official MCP Registry verifies npm ownership by comparing `mcpName`
+  // in the published package.json against the name in server.json. If these
+  // ever diverge, publishing the server to the registry fails *after* the
+  // package is already live on npm — so guard them here instead.
+  type Pkg = { name: string; version: string; mcpName?: string };
+  type Server = { name: string; version: string; packages: { identifier: string; version: string }[] };
+  const pkg = JSON.parse(
+    readFileSync(new URL("../package.json", import.meta.url), "utf8"),
+  ) as Pkg;
+  const server = JSON.parse(
+    readFileSync(new URL("../../../server.json", import.meta.url), "utf8"),
+  ) as Server;
+
+  assert.ok(pkg.mcpName, "packages/mcp/package.json must declare mcpName");
+  assert.equal(pkg.mcpName, server.name);
+  assert.equal(server.version, pkg.version);
+  assert.equal(server.packages[0]?.identifier, pkg.name);
+  assert.equal(server.packages[0]?.version, pkg.version);
+});
