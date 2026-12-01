@@ -45,23 +45,19 @@ writes, so both must run as the same user. It reports itself as
 
 ### What it looks like
 
-A coding agent resends its context every turn. The model receives a fraction of it,
-and the same compressed form each time — so the prompt cache stays warm:
+A coding agent resends its context every turn. The model receives a fraction of
+it — and the same compressed form each time, so the prompt cache stays warm:
 
-![tds proxy compressing three turns, 112814 chars down to 1526](docs/screenshots/01-run.png)
+![tds proxy run: 112,814 chars sent, 1,526 received, 96.7% saved](docs/demo.gif)
 
-And what that adds up to:
+Compression is lossless from the model's point of view. Whatever it needs, the
+original is one tool call away, byte for byte:
 
-![tds stats reporting 96.7% saved over 3 requests](docs/screenshots/02-stats.png)
+![the model sees a marker carrying a retrievable handle](docs/screenshots/03-what-the-model-sees.png)
 
-Compression is lossless from the model's point of view — the original is always one
-tool call away:
-
-![the model sees a marker with a retrievable handle](docs/screenshots/03-what-the-model-sees.png)
-
-> These are renders of real captured output from the commands shown, against a
-> local mock model endpoint with a synthetic 90 KB log. Your saving depends
-> entirely on what your agent sends; large tool results compress well, prose does not.
+> Rendered from a real captured run of `tds` against a local mock model endpoint,
+> with a synthetic 90 KB log. Your saving depends entirely on what your agent
+> sends — large tool results compress well, prose does not.
 
 A tool that makes AI coding agents use fewer words.
 
