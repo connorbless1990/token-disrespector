@@ -28,7 +28,7 @@ export const PROTOCOL_VERSION = "2024-11-05";
 // Kept in lockstep with packages/mcp/package.json by a test in
 // test/mcp.test.ts, so a release bump cannot leave the MCP handshake
 // reporting a stale version to clients and directories.
-export const SERVER_INFO = { name: "tds", version: "1.0.1" };
+export const SERVER_INFO = { name: "tds", version: "2.0.0" };
 
 export interface ToolSpec {
   name: string;

@@ -276,7 +276,7 @@ async function run(args: { home: string; session: EngineMessage[] }): Promise<{ 
     console.log("/health");
     const health = await fetch(clientUrl("/health"));
     const healthBody = (await health.json()) as { ok: boolean; version: string; name: string };
-    check("/health: ok + version", health.status === 200 && healthBody.ok === true && healthBody.version === "1.0.1" && healthBody.name === "tds-proxy", `v${healthBody.version}`);
+    check("/health: ok + version", health.status === 200 && healthBody.ok === true && healthBody.version === "2.0.0" && healthBody.name === "tds-proxy", `v${healthBody.version}`);
 
     // ---- request 1: system + user + assistant + big JSON tool result
     console.log("request 1: tool result arrives (live zone)");
