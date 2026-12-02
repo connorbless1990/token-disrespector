@@ -45,8 +45,14 @@ export const geminiAdapter: ProtocolAdapter = {
     const stream = body.stream === true || ctx.match.isStreamRoute === true;
 
     const messages: CanonicalMessage[] = [];
+    // Per-request FIFO pairing of id-less `functionCall` → `functionResponse`
+    // parts: Gemini's wire format carries only `name`, so N parallel calls to
+    // the same tool would otherwise collide on `id = name`. Positional IDs are
+    // deterministic across turns (msgIndex/partIndex are stable for a prefix),
+    // so they never disturb KV-cache fingerprinting.
+    const pendingCallsByName = new Map<string, string[]>();
     wireContents.forEach((wc, index) => {
-      messages.push(decodeGeminiContent(wc, index));
+      messages.push(decodeGeminiContent(wc, index, pendingCallsByName));
     });
     const systemText = geminiSystemText(body.systemInstruction);
     const tools = decodeGeminiTools(body.tools);
@@ -140,20 +146,28 @@ function geminiSystemText(systemInstruction: unknown): string {
     .join("\n");
 }
 
-function decodeGeminiContent(raw: unknown, index: number): CanonicalMessage {
+function decodeGeminiContent(raw: unknown, index: number, pendingCallsByName: Map<string, string[]>): CanonicalMessage {
   const wc = (raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {}) as Record<string, unknown>;
   const role = wc.role === "model" ? "assistant" : "user";
   const parts: CanonicalPart[] = [];
   if (Array.isArray(wc.parts)) {
     for (const p of wc.parts) {
       if (!p || typeof p !== "object" || Array.isArray(p)) continue;
-      parts.push(decodeGeminiPart(p as Record<string, unknown>));
+      // `parts.length` is the canonical part index — it counts only object
+      // parts, exactly mirroring patchGeminiParts()'s `pi` counter.
+      const partIndex = parts.length;
+      parts.push(decodeGeminiPart(p as Record<string, unknown>, index, partIndex, pendingCallsByName));
     }
   }
   return { index, role, parts };
 }
 
-function decodeGeminiPart(p: Record<string, unknown>): CanonicalPart {
+function decodeGeminiPart(
+  p: Record<string, unknown>,
+  msgIndex: number,
+  partIndex: number,
+  pendingCallsByName: Map<string, string[]>
+): CanonicalPart {
   // Thinking part — verbatim (including thoughtSignature).
   if (p.thought === true) {
     return {
@@ -181,9 +195,18 @@ function decodeGeminiPart(p: Record<string, unknown>): CanonicalPart {
     const name = typeof fc.name === "string" ? fc.name : "";
     const args = fc.args ?? {};
     const argsRaw = JSON.stringify(args);
+    let id: string;
+    if (typeof fc.id === "string" && fc.id.length > 0) {
+      id = fc.id;
+    } else {
+      id = `gemini_call_${msgIndex}_${partIndex}`;
+      const queue = pendingCallsByName.get(name);
+      if (queue) queue.push(id);
+      else pendingCallsByName.set(name, [id]);
+    }
     return {
       kind: "tool_call",
-      id: name,
+      id,
       name,
       argumentsObj: args as Record<string, unknown>,
       argumentsRaw: argsRaw,
@@ -193,12 +216,19 @@ function decodeGeminiPart(p: Record<string, unknown>): CanonicalPart {
   if (p.functionResponse && typeof p.functionResponse === "object") {
     const fr = p.functionResponse as Record<string, unknown>;
     const name = typeof fr.name === "string" ? fr.name : "";
+    let id: string;
+    if (typeof fr.id === "string" && fr.id.length > 0) {
+      id = fr.id;
+    } else {
+      id = shiftPendingCall(pendingCallsByName, name) ?? `gemini_resp_${msgIndex}_${partIndex}`;
+    }
+    const unwrapped = unwrapResponse(fr.response);
     return {
       kind: "tool_result",
-      toolCallId: name,
+      toolCallId: id,
       toolName: name,
-      content: stringifyResponse(fr.response),
-      isError: false,
+      content: unwrapped.content,
+      isError: unwrapped.isError,
     };
   }
   if (p.fileData !== undefined || p.executableCode !== undefined || p.codeExecutionResult !== undefined) {
@@ -239,6 +269,49 @@ function stringifyResponse(response: unknown): string {
   }
 }
 
+/** Shift the oldest pending synthesized call id for `name` (FIFO), if any. */
+function shiftPendingCall(pendingCallsByName: Map<string, string[]>, name: string): string | undefined {
+  const queue = pendingCallsByName.get(name);
+  if (!queue || queue.length === 0) return undefined;
+  const id = queue.shift()!;
+  if (queue.length === 0) pendingCallsByName.delete(name);
+  return id;
+}
+
+/**
+ * Gemini requires `functionResponse.response` to be a JSON object, so clients
+ * (DSH / pi-ai) wrap tool output as `{ output | result | error: "..." }`.
+ * Unwrap the single-key string form to the raw payload so birth compression
+ * and DSH `<path>` detection see the real document instead of a 1-key JSON
+ * blob.
+ */
+function unwrapResponse(response: unknown): { content: string; isError: boolean } {
+  if (response !== null && typeof response === "object" && !Array.isArray(response)) {
+    const keys = Object.keys(response);
+    if (keys.length === 1) {
+      const k = keys[0]!;
+      if ((k === "output" || k === "result" || k === "error") && typeof (response as Record<string, unknown>)[k] === "string") {
+        return { content: (response as Record<string, unknown>)[k] as string, isError: k === "error" };
+      }
+    }
+  }
+  return { content: stringifyResponse(response), isError: false };
+}
+
+/** Return the single-key wrapper key (`output`|`result`|`error`) or null. */
+function singleKeyWrapperKey(response: unknown): string | null {
+  if (response !== null && typeof response === "object" && !Array.isArray(response)) {
+    const keys = Object.keys(response);
+    if (keys.length === 1) {
+      const k = keys[0]!;
+      if ((k === "output" || k === "result" || k === "error") && typeof (response as Record<string, unknown>)[k] === "string") {
+        return k;
+      }
+    }
+  }
+  return null;
+}
+
 function wrapResponse(content: string): unknown {
   try {
     const parsed = JSON.parse(content);
@@ -246,7 +319,7 @@ function wrapResponse(content: string): unknown {
   } catch {
     /* fall through */
   }
-  return { result: content };
+  return { output: content };
 }
 
 // ---------------------------------------------------------------------------
@@ -293,8 +366,14 @@ function patchGeminiParts(wc: Record<string, unknown>, cm: CanonicalMessage): bo
     } else if (part.functionResponse && typeof part.functionResponse === "object") {
       if (cp && cp.kind === "tool_result") {
         const fr = part.functionResponse as Record<string, unknown>;
-        if (stringifyResponse(fr.response) !== cp.content) {
-          fr.response = wrapResponse(cp.content);
+        const wrapperKey = singleKeyWrapperKey(fr.response);
+        // Compare the same normalized form decode() produced (unwrapped raw
+        // string for single-key wrappers, else the JSON stringified object).
+        const originalContent = wrapperKey !== null
+          ? (fr.response as Record<string, unknown>)[wrapperKey] as string
+          : stringifyResponse(fr.response);
+        if (originalContent !== cp.content) {
+          fr.response = wrapperKey !== null ? { [wrapperKey]: cp.content } : wrapResponse(cp.content);
           changed = true;
         }
       }

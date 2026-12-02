@@ -7,7 +7,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { Readable, Writable } from "node:stream";
-import type { UsageTelemetry } from "@token-disrespector/core";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { CcrStore, Engine, resolveEngineConfig, type UsageTelemetry } from "@token-disrespector/core";
 import { openaiAdapter } from "../src/adapters/openai.ts";
 import { anthropicAdapter } from "../src/adapters/anthropic.ts";
 import { geminiAdapter } from "../src/adapters/gemini.ts";
@@ -600,4 +603,141 @@ test("Anthropic: a bare string system is not promoted when tools exist", () => {
   assert.equal(typeof (enc.body as Record<string, unknown>).system, "string", "bare string system stays a string when tools carry the breakpoint");
   const tools = (enc.body as Record<string, unknown>).tools as Record<string, unknown>[];
   assert.deepEqual(tools[tools.length - 1].cache_control, { type: "ephemeral" }, "last tool carries the static breakpoint");
+});
+
+// ---------------------------------------------------------------------------
+// Gemini id-less parallel tool calls (Bug 1) + {output|result|error} unwrap (Bug 2)
+// ---------------------------------------------------------------------------
+
+const GEMINI_PATH = "/v1beta/models/gemini-2.5-pro:generateContent";
+const geminiCtx = (receivedAtMs = 1234): DecodeContext =>
+  ctx(geminiAdapter, GEMINI_PATH, "generativelanguage.googleapis.com") as DecodeContext;
+
+test("Gemini: id-less parallel functionCall/functionResponse pair 1-to-1 with distinct deterministic ids", () => {
+  const fixture = {
+    contents: [
+      { role: "model", parts: [
+        { functionCall: { name: "read", args: { path: "01-research.md" } } },
+        { functionCall: { name: "read", args: { path: "02-app-spec.md" } } },
+        { functionCall: { name: "read", args: { path: "geometry-table.json" } } },
+      ]},
+      { role: "user", parts: [
+        { functionResponse: { name: "read", response: { output: "content-1" } } },
+        { functionResponse: { name: "read", response: { output: "content-2" } } },
+        { functionResponse: { name: "read", response: { output: "content-3" } } },
+      ]},
+    ],
+  };
+  const decode = () => geminiAdapter.decode(JSON.parse(JSON.stringify(fixture)) as Record<string, unknown>, geminiCtx())!;
+
+  const req1 = decode();
+  const calls = req1.messages[0].parts.filter((p) => p.kind === "tool_call");
+  const results = req1.messages[1].parts.filter((p) => p.kind === "tool_result");
+  assert.equal(calls.length, 3);
+  assert.equal(results.length, 3);
+  const callIds = calls.map((c) => (c as { id: string }).id);
+  const resultIds = results.map((r) => (r as { toolCallId: string }).toolCallId);
+  assert.equal(new Set(callIds).size, 3, "3 parallel reads must get 3 distinct call ids");
+  assert.equal(callIds[0], "gemini_call_0_0");
+  assert.equal(callIds[1], "gemini_call_0_1");
+  assert.equal(callIds[2], "gemini_call_0_2");
+  assert.deepEqual(resultIds, callIds, "functionResponses must pair 1-to-1 (FIFO) with their functionCalls");
+
+  // Deterministic across re-decodes of the same prefix.
+  const req2 = decode();
+  assert.deepEqual(req2.messages[0].parts.map((p) => (p as { id: string }).id), callIds);
+  assert.deepEqual(req2.messages[1].parts.map((p) => (p as { toolCallId: string }).toolCallId), resultIds);
+
+  // A longer tail must not shift the prefix ids (zero KV-cache drift).
+  const extended = JSON.parse(JSON.stringify({ contents: [...fixture.contents, { role: "user", parts: [{ text: "next" }] }] })) as Record<string, unknown>;
+  const req3 = geminiAdapter.decode(extended, geminiCtx())!;
+  assert.deepEqual(req3.messages[0].parts.map((p) => (p as { id: string }).id), callIds);
+});
+
+test("Gemini: {output|result|error} single-key functionResponse unwraps on decode and re-wraps on encode", () => {
+  const payload = "<path>/tmp/a.json</path>\n<type>file</type>\n<content>1: {\"a\":1}</content>";
+  for (const key of ["output", "result", "error"] as const) {
+    const fixture = {
+      contents: [
+        { role: "user", parts: [{ functionResponse: { name: "read", response: { [key]: payload } } }] },
+      ],
+    };
+    const body = JSON.parse(JSON.stringify(fixture)) as Record<string, unknown>;
+    const req = geminiAdapter.decode(body, geminiCtx())!;
+    const part = req.messages[0].parts[0];
+    assert.equal(part.kind, "tool_result", `${key}: decodes to tool_result`);
+    if (part.kind === "tool_result") {
+      assert.equal(part.content, payload, `${key}: unwraps to the raw string`);
+      assert.equal(part.isError, key === "error", `${key}: isError only for "error"`);
+      // Mutate the content → encode must re-wrap preserving the exact key.
+      part.content = "[tds:compressed ab12cd34ef56 …]";
+    }
+    const encoded = geminiAdapter.encode(req, body);
+    assert.equal(encoded.changed, true);
+    const parts = (encoded.body.contents as Record<string, unknown>[])[0].parts as Record<string, unknown>[];
+    const fr = parts[0].functionResponse as Record<string, unknown>;
+    assert.deepEqual(fr.response, { [key]: "[tds:compressed ab12cd34ef56 …]" }, `${key}: re-wrapped under the same key`);
+  }
+});
+
+test("Gemini end-to-end: parallel reads pair correctly (no false Class-2) and {output} JSON compresses + re-wraps", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "tds-gemini-e2e-"));
+  const cfg = resolveEngineConfig(
+    {
+      ccr: { enabled: true, dir: join(dir, "cache") },
+      profile: "local-compute",
+      local: { maxActiveTokens: 2000, idleRebaseSec: 0 },
+      rebase: { minReclaimTokens: 0, imageMaxAgeTurns: 2, toolArgMaxAgeTurns: 3, obsMaxAgeTurns: 5 },
+    },
+    {} as NodeJS.ProcessEnv
+  );
+  const engine = new Engine(cfg, { ccr: new CcrStore({ dir: join(dir, "cache") }) });
+
+  // Deterministic large JSON dump (JsonCrusher-eligible: object > 25 items).
+  const bigDump = () => JSON.stringify(
+    { results: Array.from({ length: 800 }, (_, i) => ({ id: `r${i}`, status: i % 9 === 0 ? "error" : "ok", msg: "payload ".repeat(6) })) },
+    null,
+    2
+  );
+
+  const paths = ["/repo/01-research.md", "/repo/02-app-spec.md", "/repo/geometry-table.json"];
+  const wireFor = (readPaths: string[], tailPaths: string[] = []): Record<string, unknown> => {
+    const readCall = (p: string) => ({ functionCall: { name: "read", args: { path: p } } });
+    const readResp = () => ({ functionResponse: { name: "read", response: { output: bigDump() } } });
+    return JSON.parse(JSON.stringify({
+      contents: [
+        { role: "model", parts: readPaths.map(readCall) },
+        { role: "user", parts: readPaths.map(readResp) },
+        ...(tailPaths.length > 0
+          ? [
+              { role: "model", parts: tailPaths.map(readCall) },
+              { role: "user", parts: tailPaths.map(readResp) },
+            ]
+          : []),
+      ],
+    })) as Record<string, unknown>;
+  };
+
+  const decodeAt = (body: Record<string, unknown>, turn: number) =>
+    geminiAdapter.decode(body, { path: GEMINI_PATH, upstreamHost: "generativelanguage.googleapis.com", match: geminiAdapter.match("POST", GEMINI_PATH)!, receivedAtMs: turn * 1000 });
+
+  try {
+    // Turn 1: 3 parallel reads — each response is a big JSON dump under {output}.
+    const body1 = wireFor(paths);
+    const req1 = decodeAt(body1, 1)!;
+    const out1 = await engine.process(req1);
+    const enc1 = geminiAdapter.encode(out1.request, body1);
+    assert.equal(enc1.changed, true, "birth compression must mutate the wire body");
+    const fr0 = ((enc1.body.contents as Record<string, unknown>[])[1].parts as Record<string, unknown>[])[0].functionResponse as Record<string, unknown>;
+    assert.ok(fr0.response && typeof fr0.response === "object" && "output" in fr0.response, "re-wrapped under the original {output} key");
+    assert.match((fr0.response as Record<string, unknown>).output as string, /\[tds:compressed [0-9a-f]{12}/, "big JSON dump compressed at birth");
+
+    // Turn 2: client resends the same prefix and re-reads ONLY the last file.
+    const body2 = wireFor(paths, ["/repo/geometry-table.json"]);
+    const req2 = decodeAt(body2, 2)!;
+    const out2 = await engine.process(req2);
+    assert.equal(out2.evictionCounts.supersededReads, 1, "only the re-read file is superseded — parallel reads must pair 1-to-1");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

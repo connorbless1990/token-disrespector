@@ -27,6 +27,38 @@ export const PROXY_VERSION = "1.0.1";
 /** Nominal blended input-token price used for ESTIMATED dollar accounting. */
 export const ESTIMATED_USD_PER_INPUT_TOKEN = 3e-6; // ~$3 / 1M input tokens
 
+/** Per-provider input-token pricing priors for honest dollar accounting. */
+export interface ProviderPricing {
+  /** Uncached input price, USD/token. */
+  pricePerToken: number;
+  /** Cached-read price as a fraction of uncached (`c`). */
+  cacheReadRatio: number;
+  /** Cache-write price as a fraction of uncached (`w`). */
+  cacheWriteRatio: number;
+}
+
+/**
+ * Nominal provider pricing priors (USD/token) used to convert real usage
+ * telemetry into dollar estimates. `cacheReadRatio`/`cacheWriteRatio` are the
+ * cached-read / cache-write multipliers relative to the uncached input price.
+ */
+export function estimateProviderPricing(provider: string, model: string): ProviderPricing {
+  switch (provider) {
+    case "anthropic":
+      return { pricePerToken: 3.0 / 1e6, cacheReadRatio: 0.1, cacheWriteRatio: 1.25 };
+    case "gemini": {
+      const pricePerM = /pro|neon/i.test(model) ? 2.0 : 1.25;
+      return { pricePerToken: pricePerM / 1e6, cacheReadRatio: 0.1, cacheWriteRatio: 1.0 };
+    }
+    case "deepseek":
+      return { pricePerToken: 0.28 / 1e6, cacheReadRatio: 0.1, cacheWriteRatio: 1.0 };
+    case "openai":
+      return { pricePerToken: 2.5 / 1e6, cacheReadRatio: 0.5, cacheWriteRatio: 1.0 };
+    default:
+      return { pricePerToken: 2.5 / 1e6, cacheReadRatio: 0.25, cacheWriteRatio: 1.0 };
+  }
+}
+
 export interface ProxyOptions {
   /** Port. Default 8788. */
   port?: number;
@@ -188,6 +220,7 @@ export async function startProxy(options: ProxyOptions = {}): Promise<RunningPro
     let adapter = route?.adapter ?? null;
     let teeMeta: UsageTeeMeta | null = null;
     let turnMeta: TurnMeta | null = null;
+    let birthSavedTokens = 0;
 
     // A body over maxBodyBytes is not parsed at all — it streams through
     // verbatim (I5). Otherwise parse + decode + process + encode.
@@ -214,6 +247,10 @@ export async function startProxy(options: ProxyOptions = {}): Promise<RunningPro
           }
           const out = await engine.process(decoded);
           turnMeta = out.turnMeta;
+          // Phase A (birth) savings on this turn only — fresh blocks that were
+          // just compressed, as opposed to Phase B prefix evictions. Used to
+          // price the counterfactual raw cost at `w` (write) vs `c` (read).
+          birthSavedTokens = out.transforms.reduce((s, t) => s + Math.max(0, t.tokensBefore - t.tokensAfter), 0);
           // Zero-mutation fast path: forward the EXACT original Buffer (no
           // re-serialization) when the engine made no change — and honor the
           // adapter's own `changed` flag when it did mutate. Anthropic requests
@@ -302,14 +339,44 @@ export async function startProxy(options: ProxyOptions = {}): Promise<RunningPro
           row.cacheBustPenaltyUsd = 0;
           row.estNetUsdSaved = 0;
         } else {
-          row.estimatedCostRawUsd = row.tokensBefore * ESTIMATED_USD_PER_INPUT_TOKEN;
-          row.estimatedCostBilledUsd = row.tokensAfter * ESTIMATED_USD_PER_INPUT_TOKEN;
+          const pricing = estimateProviderPricing(row.provider ?? "unknown", row.model);
+          const p = pricing.pricePerToken;
+          const c = pricing.cacheReadRatio;
+          const w = pricing.cacheWriteRatio;
+
+          // Actual billed: real usage split by cache tier. Falls back to the
+          // nominal uncached price only when the upstream reported no input
+          // tokens at all.
+          const actualBilled = usage.inputTokens === 0
+            ? row.tokensAfter * p
+            : (usage.uncachedInputTokens * 1.0 + usage.cacheReadTokens * c + usage.cacheWriteTokens * w) * p;
+          row.estimatedCostBilledUsd = actualBilled;
+
+          const coldTurn = usage.cacheReadTokens === 0;
           // Only a warm (Eq. 2) rebase busts cache the client already paid for;
           // cold-window / model-change / client-compaction rebases carry no
           // extra bust penalty.
           const warmBust = row.rebaseTriggered === true && row.rebaseReason === "eq2-warm";
-          row.cacheBustPenaltyUsd = warmBust ? (row.activeContextTokens ?? 0) * 0.9 * ESTIMATED_USD_PER_INPUT_TOKEN : 0;
-          row.estNetUsdSaved = Math.max(0, (row.tokensBefore - row.tokensAfter) * ESTIMATED_USD_PER_INPUT_TOKEN - (row.cacheBustPenaltyUsd ?? 0));
+
+          if (warmBust) {
+            // The re-prefilled surviving tokens are already inside actualBilled
+            // at `w`; without the rebase they would have stayed cached at `c`.
+            row.cacheBustPenaltyUsd = (row.activeContextTokens ?? 0) * (w - c) * p;
+            row.estimatedCostRawUsd = Math.max(0, actualBilled - row.cacheBustPenaltyUsd + row.tokensSaved * c * p);
+          } else {
+            row.cacheBustPenaltyUsd = 0;
+            if (coldTurn) {
+              // Cold turn: everything the client would have sent was uncached
+              // (a cache write), including the tokens we removed.
+              row.estimatedCostRawUsd = actualBilled + row.tokensSaved * w * p;
+            } else {
+              // Warm turn: previously-saved prefix tokens would have been
+              // cached reads (`c`); this turn's fresh birth savings would have
+              // been uncached writes (`w`).
+              row.estimatedCostRawUsd = actualBilled + row.tokensSaved * c * p + birthSavedTokens * (w - c) * p;
+            }
+          }
+          row.estNetUsdSaved = row.estimatedCostRawUsd - row.estimatedCostBilledUsd;
         }
       }
       await stats.record(row);
@@ -391,6 +458,11 @@ export async function startProxy(options: ProxyOptions = {}): Promise<RunningPro
         const meta: UsageTeeMeta = { ...teeMeta, startedAtMs: dispatchAt, contentType };
         const tee = adapter.createUsageTee(meta, { onUsage: teeOnUsage });
         nodeStream = nodeStream.pipe(tee);
+      }
+      // SSE: send response headers immediately so the client does not wait for
+      // the first data chunk before it can process the stream.
+      if (contentType.includes("text/event-stream")) {
+        res.flushHeaders();
       }
       await new Promise<void>((resolve) => {
         nodeStream.on("error", () => resolve());

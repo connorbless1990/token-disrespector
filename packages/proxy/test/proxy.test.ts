@@ -16,6 +16,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { CcrStore, Engine, resolveEngineConfig, type EngineConfig, type EngineMessage, type UsageTelemetry } from "@token-disrespector/core";
 import { startProxy, StatsWriter, type RunningProxy } from "../src/index.ts";
+import { estimateProviderPricing } from "../src/server.ts";
 
 const corpus = (name: string): string =>
   readFileSync(fileURLToPath(new URL(`../../../benchmarks/corpus/${name}`, import.meta.url)), "utf8");
@@ -678,6 +679,64 @@ test("local-compute stats rows record $0 dollar accounting", async () => {
     assert.equal(row.estimatedCostBilledUsd, 0);
     assert.equal(row.cacheBustPenaltyUsd, 0);
     assert.equal(row.estNetUsdSaved, 0);
+  } finally {
+    await proxy.close();
+    await new Promise<void>((r) => upstream.close(() => r()));
+    await rm(home, { recursive: true, force: true }).catch(() => {});
+  }
+});
+
+test("cache-aware dollar accounting: warm turn bills cacheReadTokens at c, not flat $3/M", async () => {
+  const home = mkdtempSync(join(tmpdir(), "tds-cache-dollars-"));
+  const upstream = createServer((req, res) => {
+    req.on("data", () => {});
+    req.on("end", () => {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({
+        id: "chatcmpl-1",
+        object: "chat.completion",
+        model: "m",
+        choices: [{ index: 0, message: { role: "assistant", content: "ok" }, finish_reason: "stop" }],
+        usage: { prompt_tokens: 1000, completion_tokens: 50, total_tokens: 1050, prompt_tokens_details: { cached_tokens: 600 } },
+      }));
+    });
+  });
+  const upstreamPort = await new Promise<number>((resolve) => upstream.listen(0, "127.0.0.1", () => resolve((upstream.address() as { port: number }).port)));
+
+  // Explicit non-local profile so the loopback upstream still gets dollar
+  // accounting (otherwise auto would resolve to local-compute → $0).
+  const cfg = resolveEngineConfig({ ccr: { enabled: true, dir: join(home, "cache") }, profile: "short-ttl-cloud" }, {} as NodeJS.ProcessEnv);
+  const engine = new Engine(cfg, { ccr: new CcrStore({ dir: join(home, "cache") }) });
+  const stats = new StatsWriter(join(home, "stats"), home);
+  const proxy = await startProxy({ port: 0, env: {}, upstreamBase: `http://127.0.0.1:${upstreamPort}`, engine, stats });
+  try {
+    await fetch(`http://127.0.0.1:${proxy.port}/chat/completions`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ model: "m", messages: [{ role: "user", content: "hello cache" }] }),
+    });
+    const row = await waitFor(async () => {
+      const files = await readdir(join(home, "stats")).catch(() => [] as string[]);
+      for (const f of files) {
+        const lines = (await readFile(join(home, "stats", f), "utf8").catch(() => "")).split("\n").filter(Boolean);
+        for (const l of lines) {
+          try {
+            const s = JSON.parse(l) as Record<string, unknown>;
+            if (s.model === "m") return s;
+          } catch { /* skip */ }
+        }
+      }
+      return null;
+    });
+
+    assert.equal(row.profile, "short-ttl-cloud");
+    const u = row.usage as { inputTokens: number; uncachedInputTokens: number; cacheReadTokens: number; cacheWriteTokens: number };
+    assert.equal(u.cacheReadTokens, 600, "upstream reports 600 cached input tokens");
+    const pricing = estimateProviderPricing(row.provider as string, row.model as string);
+    const expectedBilled =
+      (u.uncachedInputTokens * 1.0 + u.cacheReadTokens * pricing.cacheReadRatio + u.cacheWriteTokens * pricing.cacheWriteRatio) * pricing.pricePerToken;
+    assert.ok(Math.abs((row.estimatedCostBilledUsd as number) - expectedBilled) < 1e-12, `billed ${row.estimatedCostBilledUsd} must equal cache-aware ${expectedBilled}`);
+    assert.ok((row.estimatedCostBilledUsd as number) < u.inputTokens * 3e-6, "cache-aware billing must be below the flat $3/M uncached price");
   } finally {
     await proxy.close();
     await new Promise<void>((r) => upstream.close(() => r()));
