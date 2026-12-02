@@ -7,11 +7,11 @@ import { readFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import process from "node:process";
-import { CcrStore, Engine, resolveEngineConfig, type EngineConfig, type EngineMessage } from "@token-disrespector/core";
+import { CcrStore, Engine, resolveEngineConfig, type CacheProfile, type EngineConfig, type EngineMessage } from "@token-disrespector/core";
 import { PROXY_VERSION, StatsWriter, startProxy } from "@token-disrespector/proxy";
 
 // ---------------------------------------------------------------------------
-// tds proxy [--port N] [--ccr on|off] [--budget N]
+// tds proxy [--port N] [--ccr on|off] [--profile P] [--max-tokens N]
 // ---------------------------------------------------------------------------
 
 export interface ProxyFlags {
@@ -20,6 +20,24 @@ export interface ProxyFlags {
   ccr?: string;
   /** token budget that enables aggressive history compression. */
   budget?: number;
+  /** auto | short-ttl-cloud | persistent-cache | local-compute. */
+  profile?: string;
+  /** alias for --local-max-tokens. */
+  maxTokens?: number;
+  /** local-compute context ceiling. */
+  localMaxTokens?: number;
+  /** opt-in deferred tool registry (v2.1). */
+  deferTools?: boolean;
+  /** comma-separated hot-tool allowlist (v2.1). */
+  hotTools?: string;
+}
+
+const PROFILE_VALUES: readonly string[] = ["auto", "short-ttl-cloud", "persistent-cache", "local-compute"];
+
+/** Resolve the cache profile from flags > env > default. */
+export function resolveProfile(flags: ProxyFlags): CacheProfile | "auto" | undefined {
+  const raw = flags.profile ?? process.env.TDS_PROFILE ?? "auto";
+  return PROFILE_VALUES.includes(raw) ? (raw as CacheProfile | "auto") : "auto";
 }
 
 /** Run the proxy in the foreground until interrupted. */
@@ -27,12 +45,20 @@ export async function runProxy(flags: ProxyFlags = {}): Promise<void> {
   const config: Partial<EngineConfig> = {};
   if (flags.ccr !== undefined) config.ccr = { enabled: flags.ccr === "on" || flags.ccr === "1" || flags.ccr === "true" };
   if (flags.budget !== undefined) config.budget = { enabled: true, tokenBudget: flags.budget };
+  config.profile = resolveProfile(flags);
+  const localMax = flags.localMaxTokens ?? flags.maxTokens ?? (process.env.TDS_LOCAL_MAX_TOKENS ? Number(process.env.TDS_LOCAL_MAX_TOKENS) : undefined);
+  if (localMax !== undefined && Number.isFinite(localMax) && localMax > 0) {
+    config.local = { maxActiveTokens: localMax, idleRebaseSec: Number(process.env.TDS_LOCAL_IDLE_REBASE_SEC ?? 60) };
+  }
 
   const running = await startProxy({
     port: flags.port,
     // env flows through process.env: TDS_HOME, TDS_COPILOT_API_URL,
-    // GITHUB_COPILOT_ENTERPRISE_*, NODE_EXTRA_CA_CERTS (fetch honors it).
+    // GITHUB_COPILOT_ENTERPRISE_*, NODE_EXTRA_CA_CERTS (fetch honors it),
+    // TDS_DEFER_TOOLS, TDS_HOT_TOOLS.
     config,
+    deferTools: flags.deferTools,
+    hotTools: flags.hotTools ? flags.hotTools.split(",").map((s) => s.trim()).filter((s) => s.length > 0) : undefined,
   });
 
   const engine = running.engine;
@@ -40,8 +66,10 @@ export async function runProxy(flags: ProxyFlags = {}): Promise<void> {
     [
       `tds proxy v${PROXY_VERSION} listening on http://127.0.0.1:${running.port} (loopback only)`,
       `  upstream:   ${running.upstreamBase}`,
+      `  profile:    ${engine.config.profile}`,
       `  ccr:        ${engine.config.ccr.enabled ? `on (${engine.config.ccr.dir})` : "off (lossy compression disabled)"}`,
-      `  budget:     ${engine.config.budget.enabled ? `on (${engine.config.budget.tokenBudget} tok)` : "off"}`,
+      `  local ctx:  ${engine.config.local.maxActiveTokens} tok ceiling`,
+      `  defer-tools: ${running.deferTools ? "on" : "off"}`,
       `  health:     http://127.0.0.1:${running.port}/health`,
       `  stats:      ${running.stats.dir}`,
       "",
@@ -59,46 +87,53 @@ export async function runProxy(flags: ProxyFlags = {}): Promise<void> {
 }
 
 // ---------------------------------------------------------------------------
-// tds stats [--days 7] [--model M]
+// tds stats [--days 7] [--model M] [--profile P]
 // ---------------------------------------------------------------------------
 
 export interface StatsFlags {
   days?: number;
   model?: string;
+  profile?: string;
 }
 
-/** Aggregate the local stats JSONL and print per-day / model / project totals. */
+/** Aggregate the local stats JSONL and print tokens / dollars / context-latency. */
 export async function runStats(flags: StatsFlags = {}): Promise<number> {
   const home = process.env.TDS_HOME ?? path.join(os.homedir(), ".ctxroom");
   const writer = new StatsWriter(undefined, home);
   try {
     const s = await writer.summary(flags.days ?? 7);
-    const models = Object.entries(s.byModel)
-      .filter(([m]) => !flags.model || m === flags.model)
-      .sort((a, b) => (a[0] < b[0] ? 1 : -1));
     if (s.requests === 0) {
       console.log(`no proxied requests recorded in the last ${flags.days ?? 7} days (stats dir: ${writer.dir})`);
       return 0;
     }
+    const modelEntries = Object.entries(s.models)
+      .filter(([m]) => !flags.model || m === flags.model)
+      .filter(([, v]) => !flags.profile || v.profile === flags.profile)
+      .sort((a, b) => (a[0] < b[0] ? 1 : -1));
+
     console.log(`tds stats — last ${flags.days ?? 7} day(s), ${s.requests} request(s), ${s.pct.toFixed(1)}% saved overall`);
+    console.log("");
+    console.log("tokens:");
+    console.log(`  ${s.tokensBefore} → ${s.tokensAfter} tok  (saved ${s.tokensSaved}, ${s.pct.toFixed(1)}%)`);
+    console.log("");
+    console.log("estimated provider-billed dollars:");
+    console.log(`  raw $${s.estimatedCostRawUsd.toFixed(2)} → billed $${s.estimatedCostBilledUsd.toFixed(2)}`);
+    console.log(`  bust penalties $${s.cacheBustPenaltyUsd.toFixed(2)} · net saved $${s.estNetUsdSaved.toFixed(2)}`);
+    console.log("");
+    console.log("context & latency:");
+    console.log(`  peak context ${s.peakActiveContextTokens} tok · median TTFT ${s.medianTtftMs === null ? "n/a" : `${s.medianTtftMs} ms`}`);
+    console.log(`  rebases ${s.rebases.total} (cold ${s.rebases.cold} / warm ${s.rebases.warm} / ceiling ${s.rebases.ceiling} / other ${s.rebases.other})`);
+    if (modelEntries.length > 0) {
+      console.log("");
+      console.log("by model:");
+      for (const [m, v] of modelEntries) {
+        console.log(`  ${m.padEnd(28)} ${v.profile.padEnd(17)} ${String(v.requests).padStart(4)} reqs  ${v.tokensBefore} → ${v.tokensAfter} tok  (${v.rebases} rebase)`);
+      }
+    }
     console.log("");
     console.log("by day:");
     for (const [day, a] of Object.entries(s.byDay).sort((x, y) => (x[0] < y[0] ? 1 : -1))) {
       console.log(`  ${day}  ${String(a.requests).padStart(4)} reqs  ${a.tokensBefore} → ${a.tokensAfter} tok  (saved ${a.tokensSaved})`);
-    }
-    if (models.length > 0) {
-      console.log("");
-      console.log("by model:");
-      for (const [m, a] of models) {
-        console.log(`  ${m.padEnd(28)} ${String(a.requests).padStart(4)} reqs  ${a.tokensBefore} → ${a.tokensAfter} tok  (saved ${a.tokensSaved})`);
-      }
-    }
-    if (Object.keys(s.byProject).length > 0) {
-      console.log("");
-      console.log("by project:");
-      for (const [p, a] of Object.entries(s.byProject).sort((x, y) => (x[0] < y[0] ? 1 : -1))) {
-        console.log(`  ${p.padEnd(28)} ${String(a.requests).padStart(4)} reqs  ${a.tokensBefore} → ${a.tokensAfter} tok  (saved ${a.tokensSaved})`);
-      }
     }
     return 0;
   } catch (e) {

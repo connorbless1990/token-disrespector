@@ -1,14 +1,18 @@
 /**
- * SearchCrusher — grep/ripgrep-style `path:line:content` result dumps.
+ * SearchCrusher — grep/ripgrep-style result dumps.
  *
- * Headroom measures 80–95% on ripgrep-style corpora. We reproduce the
- * contract: every `path:line` reference survives; the content column is what
- * gets trimmed; per-file tallies; referenced files (named in the latest user
- * message) are never dropped from the results.
+ * Parses BOTH flat `path:line:content` output and grouped-by-file ripgrep
+ * output (`path/to/file.ts` header followed by `12: match` rows), then emits a
+ * compact **grouped-by-file** form: each file path appears once as a header,
+ * followed by indented `line: snippet` rows, capped per file with an explicit
+ * `... (+N more matches)` marker. Every `path` reference survives; files named
+ * in the latest user turn (`ctx.referencedPaths`) are exempt from the per-file
+ * cap entirely.
  */
 import type { BlockCompressor, CompressContext } from "../types.ts";
 
-const MATCH_RE = /^(\S+):(\d{1,7})(?::|\t)(.*)$/;
+const MATCH_RE = /^(\S+?):(\d{1,7})(?::|\t)(.*)$/; // path:line:content / path:line\tcontent
+const GROUP_MATCH_RE = /^(\d{1,7})[-:]\s?(.*)$/; // grouped row: "12: content" / "12-content"
 const MAX_MATCH_CONTENT = 120;
 const MAX_MATCHES_PER_FILE = 15;
 const MIN_MATCHES = 10;
@@ -20,6 +24,15 @@ interface Match {
   referenced: boolean;
 }
 
+/** A grouped-by-file header looks like a path (slash or extension), not a match. */
+function isGroupHeader(line: string): boolean {
+  const t = line.trim();
+  if (t.length === 0 || t.length > 400) return false;
+  if (/^\d{1,7}[-:]/.test(t)) return false; // a match row, not a header
+  if (MATCH_RE.test(line)) return false;
+  return /[\\/]/.test(t) || /^[A-Za-z0-9_.$@+-]+\.[A-Za-z0-9]{1,8}$/.test(t);
+}
+
 export class SearchCrusher implements BlockCompressor {
   readonly name = "search-crusher";
 
@@ -27,15 +40,34 @@ export class SearchCrusher implements BlockCompressor {
     const lines = text.split(/\r?\n/);
     const matches: Match[] = [];
     let nonMatchLines = 0;
+    let currentFile: string | null = null;
+
     for (const l of lines) {
-      const m = MATCH_RE.exec(l);
-      if (m) {
-        const referenced = ctx.referencedPaths.some((p) => p && m[1].includes(p));
-        matches.push({ path: m[1], line: Number(m[2]), content: m[3] ?? "", referenced });
-      } else if (l.trim().length > 0) {
-        nonMatchLines++;
+      const flat = MATCH_RE.exec(l);
+      if (flat) {
+        const referenced = ctx.referencedPaths.some((p) => p && flat[1].includes(p));
+        matches.push({ path: flat[1], line: Number(flat[2]), content: flat[3] ?? "", referenced });
+        continue;
       }
+      const t = l.trim();
+      if (t.length === 0) continue;
+      if (currentFile === null && isGroupHeader(l)) {
+        currentFile = l.trim();
+        continue;
+      }
+      const grouped = currentFile !== null ? GROUP_MATCH_RE.exec(t) : null;
+      if (grouped) {
+        const referenced = ctx.referencedPaths.some((p) => p && currentFile!.includes(p));
+        matches.push({ path: currentFile!, line: Number(grouped[1]), content: grouped[2] ?? "", referenced });
+        continue;
+      }
+      if (currentFile !== null && isGroupHeader(l)) {
+        currentFile = l.trim();
+        continue;
+      }
+      nonMatchLines++;
     }
+
     // Must be predominantly match lines to qualify.
     if (matches.length < MIN_MATCHES || nonMatchLines > matches.length * 0.25) return null;
 
@@ -45,13 +77,12 @@ export class SearchCrusher implements BlockCompressor {
       if (arr) arr.push(m);
       else byFile.set(m.path, [m]);
     }
-
-    const out: string[] = [];
-    let droppedTotal = 0;
     // Deterministic order: original file first-appearance order.
     const files: string[] = [];
     for (const m of matches) if (!files.includes(m.path)) files.push(m.path);
 
+    const out: string[] = [];
+    let droppedTotal = 0;
     for (const file of files) {
       const ms = byFile.get(file)!;
       // Dedupe identical content within a file (common: same import line hit many places).
@@ -70,20 +101,20 @@ export class SearchCrusher implements BlockCompressor {
         if (m.referenced || keep.length < MAX_MATCHES_PER_FILE) keep.push(m);
         else droppedTotal++;
       }
-      // Referenced files are exempt from the per-file cap entirely.
-      if (unique.every((m) => m.referenced)) droppedTotal -= Math.max(0, unique.length - MAX_MATCHES_PER_FILE);
 
+      out.push(file); // header once
       for (const m of keep) {
         const c = m.content.length > MAX_MATCH_CONTENT ? m.content.slice(0, MAX_MATCH_CONTENT) + "…" : m.content;
-        out.push(`${m.path}:${m.line}:${c}`);
+        out.push(`  ${m.line}: ${c}`);
       }
       const extras = dups + Math.max(0, unique.length - keep.length);
-      if (extras > 0) out.push(`${file}: (… ${extras} more match(es) omitted)`);
+      if (extras > 0) out.push(`  ... (+${extras} more match(es) omitted)`);
     }
 
-    const result =
-      out.join("\n") +
-      (droppedTotal > 0 ? `\n[tds:kept all matches in ${files.filter((f) => byFile.get(f)!.some((m) => m.referenced)).length || 0} referenced file(s); ${droppedTotal} match line(s) trimmed/dropped]` : "");
+    let result = out.join("\n");
+    if (droppedTotal > 0) {
+      result += `\n[tds:kept all matches in ${files.filter((f) => byFile.get(f)!.some((m) => m.referenced)).length} referenced file(s); ${droppedTotal} match line(s) trimmed/dropped]`;
+    }
 
     if (result.length >= text.length) return null;
     return result;

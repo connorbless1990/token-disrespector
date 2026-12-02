@@ -47,8 +47,11 @@ tds unwrap                           # remove the MCP block, restore backups
 
 - Content-routed compression: one compressor per block type (JSON, logs, diffs),
   passthrough when nothing fits
+- Two-phase lifecycle: new blocks are compressed once at birth, old ones are
+  evicted only when a cache-aware rebase is worth its bust penalty
+- Multi-protocol proxy: OpenAI, Anthropic and Gemini wire formats from one engine
 - Reversible: every shrunk block's original is written to `~/.ctxroom` and
-  retrievable by a 12-character handle
+  retrievable by a 12-character handle (text, image or tool args)
 - KV-cache aware: output is stable across turns so the model server's cache holds
 - Data expires on a TTL (default 7 days)
 

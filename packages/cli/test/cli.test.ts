@@ -32,7 +32,7 @@ import {
   pidfileFor,
 } from "../src/copilot.ts";
 import { runDoctor } from "../src/doctor.ts";
-import { runCopilot, parseArgs, copilotPathOverride, cmdCopilot, laneOverride, copilotSpawnArgs } from "../src/index.ts";
+import { runCopilot, parseArgs, copilotPathOverride, cmdCopilot, laneOverride, copilotSpawnArgs, resolveDeferToolsFlag } from "../src/index.ts";
 import { runRetrieve, runSimulate, runStats } from "../src/commands.ts";
 
 const M = "node"; // the mcp command the entry registers
@@ -544,7 +544,7 @@ test("doctor: healthy environment → all items ok, not broken", async () => {
       home,
       copilotPath: stub,
       scan: { supported: true, markers: { COPILOT_API_URL: true, COPILOT_PROVIDER_BASE_URL: true }, bundlePath: stub, filesScanned: 1 },
-      env: { ...process.env, TDS_HOME: home, GH_TOKEN: "ghp_test" } as Record<string, string | undefined>,
+      env: { ...process.env, TDS_HOME: home, GH_TOKEN: "ghp_test", DSH_HOME: join(home, "no-dsh") } as Record<string, string | undefined>,
     });
     for (const item of report.items) {
       assert.ok(item.ok, `${item.label} should pass: ${item.detail}`);
@@ -912,7 +912,8 @@ test("runStats: aggregates the local JSONL", async () => {
       assert.match(out, /2 request/);
       assert.match(out, /33\.3%/); // 1000 saved of 3000
       assert.match(out, /gpt-test/);
-      assert.match(out, /demo/);
+      assert.match(out, /estimated provider-billed dollars/);
+      assert.match(out, /context & latency/);
     } finally {
       console.log = origLog;
     }
@@ -926,3 +927,94 @@ async function writeMcpOriginal(p: string): Promise<void> {
   await mkdir(join(p, ".."), { recursive: true });
   await writeFile(p, '{\n  "userTheme": "dark"\n}\n');
 }
+
+// ---------------------------------------------------------------------------
+// v2 proxy flags + env: --profile / --max-tokens / TDS_PROFILE / TDS_LOCAL_MAX_TOKENS
+// ---------------------------------------------------------------------------
+
+test("parseArgs: --profile, --max-tokens, and --local-max-tokens wire through", () => {
+  const { flags } = parseArgs(["proxy", "--profile", "local-compute", "--max-tokens", "4000", "--local-max-tokens", "5000"]);
+  assert.equal(flags.profile, "local-compute");
+  assert.equal(flags["max-tokens"], "4000");
+  assert.equal(flags["local-max-tokens"], "5000");
+});
+
+test("parseArgs: --defer-tools (boolean) and --hot-tools (string) wire through", () => {
+  const a = parseArgs(["proxy", "--defer-tools"]);
+  assert.equal(a.flags["defer-tools"], true);
+
+  const b = parseArgs(["proxy", "--defer-tools=true", "--hot-tools", "read,bash,glob"]);
+  assert.equal(b.flags["defer-tools"], "true");
+  assert.equal(b.flags["hot-tools"], "read,bash,glob");
+});
+
+test("resolveDeferToolsFlag: omitted flag is undefined (so TDS_DEFER_TOOLS env wins), explicit flag resolves", () => {
+  assert.equal(resolveDeferToolsFlag(undefined), undefined, "omitted flag must NOT clobber TDS_DEFER_TOOLS");
+  assert.equal(resolveDeferToolsFlag(true), true);
+  assert.equal(resolveDeferToolsFlag("on"), true);
+  assert.equal(resolveDeferToolsFlag("1"), true);
+  assert.equal(resolveDeferToolsFlag(false), false);
+  assert.equal(resolveDeferToolsFlag("off"), false);
+});
+
+test("resolveDeferToolsFlag + env: TDS_DEFER_TOOLS=on survives an omitted CLI flag", async () => {
+  // The full chain: omitted flag ⇒ resolveDeferToolsFlag → undefined ⇒
+  // startProxy falls through to the env var (not false).
+  const { startProxy, StatsWriter } = await import("@token-disrespector/proxy");
+  const { createServer } = await import("node:http");
+  const { mkdtempSync, rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const home = mkdtempSync(join(tmpdir(), "tds-cli-defer-env-"));
+  const upstream = createServer((req, res) => { req.resume(); req.on("end", () => { res.writeHead(200, { "content-type": "application/json" }); res.end("{}"); }); });
+  await new Promise<void>((r) => upstream.listen(0, "127.0.0.1", () => r()));
+  const upPort = (upstream.address() as { port: number }).port;
+  const deferTools = resolveDeferToolsFlag(undefined); // what cmdProxy passes when the flag is omitted
+  const proxy = await startProxy({
+    port: 0,
+    env: { TDS_DEFER_TOOLS: "on" },
+    upstreamBase: `http://127.0.0.1:${upPort}`,
+    stats: new StatsWriter(join(home, "stats"), home),
+    deferTools,
+  });
+  try {
+    assert.equal(deferTools, undefined);
+    assert.equal(proxy.deferTools, true, "env TDS_DEFER_TOOLS=on must take effect when the flag is omitted");
+  } finally {
+    await proxy.close();
+    await new Promise<void>((r) => upstream.close(() => r()));
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("resolveProfile: flag beats TDS_PROFILE env beats default", async () => {
+  const { resolveProfile } = await import("../src/commands.ts");
+  const prev = process.env.TDS_PROFILE;
+  try {
+    delete process.env.TDS_PROFILE;
+    assert.equal(resolveProfile({}), "auto", "default is auto");
+    assert.equal(resolveProfile({ profile: "persistent-cache" }), "persistent-cache", "flag wins");
+    assert.equal(resolveProfile({ profile: "bogus" }), "auto", "unknown profile falls back to auto");
+
+    process.env.TDS_PROFILE = "short-ttl-cloud";
+    assert.equal(resolveProfile({}), "short-ttl-cloud", "env supplies the profile");
+    assert.equal(resolveProfile({ profile: "local-compute" }), "local-compute", "flag still beats env");
+  } finally {
+    if (prev === undefined) delete process.env.TDS_PROFILE;
+    else process.env.TDS_PROFILE = prev;
+  }
+});
+
+test("resolveEngineConfig: TDS_PROFILE and TDS_LOCAL_MAX_TOKENS env feed the engine config", async () => {
+  const { resolveEngineConfig } = await import("@token-disrespector/core");
+  const env = {
+    ...process.env,
+    TDS_PROFILE: "persistent-cache",
+    TDS_LOCAL_MAX_TOKENS: "12345",
+    TDS_LOCAL_IDLE_REBASE_SEC: "90",
+  } as NodeJS.ProcessEnv;
+  const cfg = resolveEngineConfig({}, env);
+  assert.equal(cfg.profile, "persistent-cache");
+  assert.equal(cfg.local.maxActiveTokens, 12345);
+  assert.equal(cfg.local.idleRebaseSec, 90);
+});

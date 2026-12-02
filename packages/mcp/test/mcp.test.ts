@@ -12,8 +12,10 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { CcrStore } from "@token-disrespector/core";
-import { dispatch, TOOLS, SERVER_INFO } from "../src/index.ts";
+import { createServer } from "node:http";
+import { CcrStore, Engine, resolveEngineConfig } from "@token-disrespector/core";
+import { startProxy, StatsWriter } from "@token-disrespector/proxy";
+import { dispatch, TOOLS, SERVER_INFO, listTools, TDS_LOAD_TOOLS } from "../src/index.ts";
 
 const MCP_SRC = fileURLToPath(new URL("../src/index.ts", import.meta.url));
 
@@ -320,6 +322,81 @@ test("dispatch: tool specs match the wire contract", () => {
   assert.equal((retrieve.inputSchema as { type: string }).type, "object");
 });
 
+test("listTools: tds_load_tools only appears when TDS_DEFER_TOOLS is on", () => {
+  assert.deepEqual(listTools({}).map((t) => t.name), ["tds_retrieve", "tds_stats"]);
+  assert.deepEqual(listTools({ TDS_DEFER_TOOLS: "on" }).map((t) => t.name), ["tds_retrieve", "tds_stats", "tds_load_tools"]);
+  assert.deepEqual(listTools({ TDS_DEFER_TOOLS: "1" }).map((t) => t.name), ["tds_retrieve", "tds_stats", "tds_load_tools"]);
+  assert.equal(TDS_LOAD_TOOLS.name, "tds_load_tools");
+  assert.deepEqual((TDS_LOAD_TOOLS.inputSchema as { required?: string[] }).required, ["names"]);
+});
+
+test("tds_load_tools: opt-in round-trip against a live proxy (tools/list + activate-tools + schemas)", async () => {
+  const home = mkdtempSync(join(tmpdir(), "tds-mcp-defer-"));
+  // Tiny mock upstream (the proxy just needs something reachable to forward to).
+  const upstream = createServer((req, res) => {
+    req.resume();
+    req.on("end", () => {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: true }));
+    });
+  });
+  await new Promise<void>((r) => upstream.listen(0, "127.0.0.1", () => r()));
+  const upPort = (upstream.address() as { port: number }).port;
+
+  const cfg = resolveEngineConfig({ ccr: { enabled: true, dir: join(home, "cache") } }, {} as NodeJS.ProcessEnv);
+  const engine = new Engine(cfg, { ccr: new CcrStore({ dir: join(home, "cache") }) });
+  const proxy = await startProxy({
+    port: 0,
+    env: {},
+    upstreamBase: `http://127.0.0.1:${upPort}`,
+    engine,
+    stats: new StatsWriter(join(home, "stats"), home),
+    deferTools: true,
+  });
+
+  const prevUrl = process.env.TDS_PROXY_URL;
+  const prevDefer = process.env.TDS_DEFER_TOOLS;
+  try {
+    // Register a deferred tool by proxying one chat request through the registry.
+    await fetch(`http://127.0.0.1:${proxy.port}/v1/chat/completions`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        model: "m",
+        messages: [{ role: "user", content: "hi" }],
+        tools: [
+          { type: "function", function: { name: "read", description: "Read", parameters: { type: "object" } } },
+          { type: "function", function: { name: "github_create_pr", description: "Create a PR", parameters: { type: "object" } } },
+        ],
+      }),
+    });
+
+    process.env.TDS_DEFER_TOOLS = "on";
+    process.env.TDS_PROXY_URL = `http://127.0.0.1:${proxy.port}`;
+
+    // tools/list exposes the meta-tool when opted in.
+    const list = (await dispatch({ method: "tools/list" })) as { tools: { name: string }[] };
+    assert.ok(list.tools.some((t) => t.name === "tds_load_tools"), "tools/list includes tds_load_tools when opted in");
+
+    // Calling tds_load_tools hits /_tds/activate-tools and returns the schema.
+    const res = (await dispatch({ method: "tools/call", params: { name: "tds_load_tools", arguments: { names: ["github_create_pr"] } } })) as {
+      content: { text: string }[];
+      isError?: boolean;
+    };
+    assert.equal(res.isError, undefined);
+    assert.match(res.content[0].text, /github_create_pr/);
+    assert.match(res.content[0].text, /Activated deferred tools: github_create_pr/);
+  } finally {
+    if (prevUrl === undefined) delete process.env.TDS_PROXY_URL;
+    else process.env.TDS_PROXY_URL = prevUrl;
+    if (prevDefer === undefined) delete process.env.TDS_DEFER_TOOLS;
+    else process.env.TDS_DEFER_TOOLS = prevDefer;
+    await proxy.close();
+    await new Promise<void>((r) => upstream.close(() => r()));
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
 test("SERVER_INFO.version matches package.json", () => {
   // The MCP handshake is what directory reviewers and MCP clients display.
   // A release bump that leaves it stale makes the package look broken.
@@ -349,4 +426,86 @@ test("registry manifest agrees with the published package", () => {
   assert.equal(server.version, pkg.version);
   assert.equal(server.packages[0]?.identifier, pkg.name);
   assert.equal(server.packages[0]?.version, pkg.version);
+});
+
+// ---------------------------------------------------------------------------
+// v2 kinds: tool_args / image retrieval + enriched tds_stats
+// ---------------------------------------------------------------------------
+
+test("tds_retrieve: tool_args returns pretty-printed JSON", async () => {
+  const { home, store } = await makeHome();
+  const args = JSON.stringify({ file_path: "/src/a.ts", content: "line1\nline2", line: 42 });
+  const hash = await store.store(args, { kind: "tool_args", toolName: "write" });
+  const client = new Client({ TDS_HOME: home });
+  try {
+    const res = (await client.rpc("tools/call", { name: "tds_retrieve", arguments: { hash: hash! } })) as {
+      content: { type: string; text: string }[];
+      isError?: boolean;
+    };
+    assert.equal(res.isError, undefined);
+    assert.equal(res.content[0].text, JSON.stringify(JSON.parse(args), null, 2));
+  } finally {
+    await client.close();
+    await rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("tds_retrieve: image returns a text summary plus an image block when includeData", async () => {
+  const { home, store } = await makeHome();
+  const bytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4]);
+  const hash = await store.store(bytes, { kind: "image", mimeType: "image/png", width: 2, height: 2 });
+  const client = new Client({ TDS_HOME: home });
+  try {
+    const noData = (await client.rpc("tools/call", { name: "tds_retrieve", arguments: { hash: hash! } })) as {
+      content: { type: string; text?: string }[];
+    };
+    assert.equal(noData.content.length, 1, "no image block without includeData");
+    assert.match(noData.content[0].text ?? "", /\[tds:image image\/png 2×2/);
+
+    const withData = (await client.rpc("tools/call", { name: "tds_retrieve", arguments: { hash: hash!, includeData: true } })) as {
+      content: { type: string; text?: string; data?: string; mimeType?: string }[];
+    };
+    assert.equal(withData.content.length, 2);
+    assert.equal(withData.content[0].type, "text");
+    assert.equal(withData.content[1].type, "image");
+    assert.equal(withData.content[1].mimeType, "image/png");
+    assert.equal(withData.content[1].data, bytes.toString("base64"));
+  } finally {
+    await client.close();
+    await rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("tds_stats: reports byKind breakdown plus dollar and rebase/peak summary", async () => {
+  const { home, store } = await makeHome();
+  await store.store("text blob", { kind: "text" });
+  await store.store("text blob 2", { kind: "text" });
+  await store.store(Buffer.from([1, 2, 3]), { kind: "image", mimeType: "image/png" });
+  await store.store('{"a":1}', { kind: "tool_args", toolName: "read" });
+
+  const day = new Date().toISOString().slice(0, 10);
+  await writeFile(
+    join(home, "stats", `${day}.jsonl`),
+    JSON.stringify({
+      ts: `${day}T10:00:00.000Z`, project: "p", model: "m", path: "/chat/completions",
+      tokensBefore: 1000, tokensAfter: 400, tokensSaved: 600,
+      estimatedCostRawUsd: 0.003, estimatedCostBilledUsd: 0.0012,
+      cacheBustPenaltyUsd: 0.00036, estNetUsdSaved: 0.00144,
+      rebaseTriggered: true, activeContextTokens: 4200, transforms: [], ccrStored: 1, ms: 5,
+    }) + "\n",
+    "utf8"
+  );
+  const client = new Client({ TDS_HOME: home });
+  try {
+    const res = (await client.rpc("tools/call", { name: "tds_stats", arguments: {} })) as { content: { text: string }[]; isError?: boolean };
+    assert.equal(res.isError, undefined);
+    const out = res.content[0].text;
+    assert.match(out, /4 entries/);
+    assert.match(out, /breakdown: text 2, image 1, tool_args 1/);
+    assert.match(out, /Estimated \$: raw \$0\.00 → billed \$0\.00/);
+    assert.match(out, /Rebases: 1; peak active context: 4200 tok/);
+  } finally {
+    await client.close();
+    await rmSync(home, { recursive: true, force: true });
+  }
 });

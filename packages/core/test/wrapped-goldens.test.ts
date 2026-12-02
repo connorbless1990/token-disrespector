@@ -1,9 +1,11 @@
 /**
- * B2 goldens: the router + engine on REAL tool-output shapes (work packages
- * A1–A3, B2). Shapes are the ones observed in live Copilot CLI 1.0.88
- * sessions on this machine (2026-09-23): bare path header + raw file
- * content, "(lines N-M)" partial reads, truncation notices, per-line
- * prefixes, minified single-line files, middle chunks of larger documents.
+ * B2 goldens: the router + engine on REAL tool-output shapes.
+ *
+ * v2 Milestone 1 keeps the 5 lean birth compressors (json, logs, diff,
+ * search, code). Shapes that no longer compress at birth (truncated/partial
+ * JSON, plain prose, config) now pass through honestly — Phase B epoch
+ * eviction (Milestone 2) reclaims them instead. These tests pin the wrapper
+ * unwrap/rewrap + I9 + I2 contracts on shapes that DO compress.
  *
  * Invariants under test:
  *   - the wrapper is preserved verbatim around the compressed body
@@ -56,14 +58,6 @@ const RECS = Array.from({ length: 500 }, (_, i) => ({
   error: i % 17 === 0 ? "upstream timeout" : null,
 }));
 const PRETTY = JSON.stringify({ generated: "2026-09-21", results: RECS }, null, 2);
-const PRETTY_LINES = PRETTY.split("\n");
-
-function markerOf(msg: EngineMessage): string {
-  const c = msg.content as string;
-  const m = c.match(/\[tds:compressed [0-9a-f]{12}/);
-  assert.ok(m, "expected a tds marker in the output");
-  return m[0]!;
-}
 
 /** Re-read the full original through the 20KB retrieve windows. */
 async function retrieveFull(ccr: CcrStore, hash: string): Promise<string> {
@@ -99,55 +93,19 @@ test("A1: path header + indented JSON (the real copilot wound) is compressed, he
   assert.equal(await retrieveFull(ccr, hash!), text, "I9: retrieve is the exact original");
 });
 
-test("A1: partial read with (lines N-M) annotation", async () => {
+test("A1: header AND truncation notice are preserved around the compressed body", async () => {
   const eng = makeEngine();
-  const inner = PRETTY_LINES.slice(0, 300).join("\n");
-  const text = `/tmp/proj/dump.json (lines 1-300)\n${inner}`;
-  const res = await eng.compress([...base, tool("a", text)]);
-  const out = res.messages[res.messages.length - 1].content as string;
-  assert.ok(out.startsWith("/tmp/proj/dump.json (lines 1-300)\n"), "annotated header preserved");
-  assert.ok(out.length < text.length, "compressed (not passthrough)");
-  assert.ok(out.includes("[tds:compressed"), "marker");
-});
-
-test("A1: truncation notice is preserved around the compressed body", async () => {
-  const eng = makeEngine();
-  const body = PRETTY_LINES.slice(0, 300).join("\n");
   const notice = "[Output truncated… Full output saved to /var/folders/ab/09/T//copilot-tool-output-1f3a9c.txt]";
-  const text = body + "\n" + notice;
+  const text = `/tmp/proj/dump.json\n${PRETTY}\n${notice}`;
   const res = await eng.compress([...base, tool("a", text)]);
   const out = res.messages[res.messages.length - 1].content as string;
+  assert.ok(out.startsWith("/tmp/proj/dump.json\n"), "header preserved");
   assert.ok(out.includes(notice), "notice survives verbatim");
   assert.ok(out.length < text.length, "compressed");
-  // Layout: notice stays in its original position; the marker is the final line.
-  assert.ok(out.split("\n").pop()!.startsWith("[tds:compressed"), "marker last");
   assert.ok(out.indexOf(notice) < out.indexOf("[tds:compressed"), "notice before marker");
 });
 
-test("A2: MIDDLE chunk of a larger indented JSON document (700 lines) is fragmented", async () => {
-  const eng = makeEngine();
-  // A middle slice of the 200-record file (starts mid-record, like a real 700-line window).
-  const text = PRETTY_LINES.slice(20, 720).join("\n");
-  const res = await eng.compress([...base, tool("a", text)]);
-  const out = res.messages[res.messages.length - 1].content as string;
-  assert.ok(out.includes("tds:fragment"), "fragment note present");
-  assert.ok(out.includes("[tds:compressed"), "marker");
-  assert.ok(out.length < text.length * 0.85, `meaningfully shrunk (${text.length} → ${out.length})`);
-  // The model can still count the total: the note is quantified.
-  assert.match(out, /kept \d+ of \d+ row/);
-});
-
-test("A2: FIRST chunk of an indented JSON (whole, truncated at window edge)", async () => {
-  const eng = makeEngine();
-  const text = PRETTY_LINES.slice(0, 300).join("\n") + "\n[Output truncated… 300 of 3605 lines]";
-  const res = await eng.compress([...base, tool("a", text)]);
-  const out = res.messages[res.messages.length - 1].content as string;
-  assert.ok(out.length < text.length * 0.9, `shrunk (${text.length} → ${out.length})`);
-  assert.ok(out.includes("[Output truncated… 300 of 3605 lines]"), "notice preserved");
-  assert.ok(out.split("\n").pop()!.startsWith("[tds:compressed"), "marker last");
-});
-
-test("A2: minified single-line JSON with a path header (200KB-class)", async () => {
+test("A1: minified single-line JSON with a path header (200KB-class)", async () => {
   const eng = makeEngine();
   const minified = JSON.stringify(RECS);
   const text = `/tmp/proj/minified.json\n${minified}`;
@@ -159,12 +117,15 @@ test("A2: minified single-line JSON with a path header (200KB-class)", async () 
   assert.ok(out.includes("[tds:compressed"), "marker");
 });
 
-test("A1: per-line path:line: prefixes (cat -n form) — header kept, I9 exact", async () => {
+test("A1: per-line path:line: prefixes (cat -n form) over a log — header kept, I9 exact", async () => {
   const eng = makeEngine();
-  const text = RECS.slice(0, 40).map((r, i) => `/tmp/proj/data.json:${i + 1}:${JSON.stringify(r)}`).join("\n");
+  const lines = Array.from({ length: 120 }, (_, i) =>
+    `/tmp/proj/build.log:${i + 1}:2026-09-21T10:00:${String(i % 60).padStart(2, "0")}Z INFO [worker] processing item ${1000 + i} (12 ms)`
+  );
+  const text = lines.join("\n");
   const res = await eng.compress([...base, tool("a", text)]);
   const out = res.messages[res.messages.length - 1].content as string;
-  assert.ok(out.startsWith("/tmp/proj/data.json\n"), "header line preserved");
+  assert.ok(out.startsWith("/tmp/proj/build.log\n"), "header line preserved");
   assert.ok(out.includes("[tds:stripped path:line: prefixes"), "honest note");
   const hash = out.match(/\[tds:compressed ([0-9a-f]{12})/)?.[1];
   assert.ok(hash, "marker");
@@ -175,6 +136,16 @@ test("A1: per-line path:line: prefixes (cat -n form) — header kept, I9 exact",
   assert.equal(await retrieveFull(ccr, hash!), text, "I9: original with prefixes round-trips");
 });
 
+test("A2 (v2 behavior): a truncated/partial JSON chunk passes through honestly (not corrupted)", async () => {
+  const eng = makeEngine();
+  // A middle slice of the 500-record file — not valid JSON, so no birth
+  // compressor fires; the block must be forwarded byte-for-byte.
+  const text = PRETTY.split("\n").slice(20, 300).join("\n");
+  const res = await eng.compress([...base, tool("a", text)]);
+  const out = res.messages[res.messages.length - 1].content as string;
+  assert.equal(out, text, "truncated JSON must pass through byte-identical at birth");
+});
+
 test("no misfire: a log file whose LAST line mentions truncation is not reshaped", async () => {
   const eng = makeEngine();
   const lines = Array.from({ length: 120 }, (_, i) =>
@@ -183,8 +154,8 @@ test("no misfire: a log file whose LAST line mentions truncation is not reshaped
   const text = lines.join("\n");
   const res = await eng.compress([...base, tool("a", text)]);
   const out = res.messages[res.messages.length - 1].content as string;
-  // The log shape compresses (template/RLE) — but the block is never
-  // mis-identified as a wrapped document (no header/notice artifacts).
+  // The log shape compresses — but the block is never mis-identified as a
+  // wrapped document (no header/notice artifacts).
   assert.ok(!out.startsWith("\n"), "no invented header");
   assert.ok(out.includes("[tds:compressed") || out.length === text.length, "compressed or honest passthrough");
 });

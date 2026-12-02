@@ -46,6 +46,7 @@
     "e2e": "node e2e/run.ts",
     "smoke:dist": "node scripts/smoke-dist.mjs",
     "eval": "node --experimental-strip-types packages/evals/src/index.ts",
+    "eval:v2": "node packages/evals/src/replay-v2.ts",
     "tds": "node packages/cli/src/index.ts"
   },
   "devDependencies": {

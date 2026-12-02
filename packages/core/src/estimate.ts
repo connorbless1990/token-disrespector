@@ -37,6 +37,35 @@ function isCjk(c: number): boolean {
   );
 }
 
+/**
+ * Estimate the vision-token cost of an image payload.
+ *
+ * Deliberately cheap and monotonic (never throws, always ≥ 256 and capped):
+ *   - when `width`/`height` are known, use OpenAI-style 512px tiles
+ *     (`ceil(w/512) * ceil(h/512)`), plus a small per-image base overhead;
+ *   - when only byte size is known, derive a conservative tile count from the
+ *     payload bytes (~750 bytes per tile-equivalent for typical screenshots).
+ *
+ * A stale-image eviction decision only needs a sane order-of-magnitude, so the
+ * heuristic avoids reading or decoding any actual image pixels.
+ */
+export function estimateImageTokens(byteSize: number, width?: number, height?: number): number {
+  const bytes = Math.max(0, Math.floor(byteSize));
+  const BASE_OVERHEAD = 85; // text/format overhead per image block
+  const TILE_TOKENS = 170; // OpenAI "high" detail: 170 tokens per 512px tile
+  const MAX_TOKENS = 2200; // sensible cap for one image
+  const MIN_TOKENS = 256; // floor (a tiny icon still costs a non-trivial chunk)
+
+  let tiles = 1;
+  if (width !== undefined && height !== undefined && width > 0 && height > 0) {
+    tiles = Math.max(1, Math.ceil(width / 512) * Math.ceil(height / 512));
+  } else {
+    tiles = Math.max(1, Math.ceil(bytes / 750));
+  }
+  const tokens = BASE_OVERHEAD + tiles * TILE_TOKENS;
+  return Math.max(MIN_TOKENS, Math.min(MAX_TOKENS, tokens));
+}
+
 /** Approximate word count (whitespace split, cheap). */
 export function countWords(text: string): number {
   let words = 0;

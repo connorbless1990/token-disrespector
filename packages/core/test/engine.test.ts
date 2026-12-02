@@ -192,17 +192,8 @@ test("identical resend of an already-forwarded state changes nothing (cache-safe
   rmSync(dir, { recursive: true, force: true });
 });
 
-test("budget mode compresses old zones over budget, leaves compressed ones frozen", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "tds-budget-"));
-  const cfg = resolveEngineConfig(
-    {
-      ccr: { enabled: true, dir: join(dir, "cache") },
-      budget: { enabled: true, tokenBudget: 3000 },
-    },
-    {} as NodeJS.ProcessEnv
-  );
-  const engine = new Engine(cfg, { ccr: new CcrStore({ dir: join(dir, "cache") }) });
-
+test("birth-only: large tool results compress on the first pass (transitional — budget/lifecycle lands in M2)", async () => {
+  const { engine, dir } = makeEngine();
   const req1 = [
     systemMsg,
     { role: "user", content: "investigate the failure" },
@@ -211,20 +202,19 @@ test("budget mode compresses old zones over budget, leaves compressed ones froze
     { role: "tool", tool_call_id: "c2", content: corpus("json-api-results.json") }, // ~14k tok
   ];
   const res1 = await engine.compress(req1);
-  // Over the 3000-token budget: both tool results (old zones) should compress.
+  // Both tool results compress at birth (no budget gating in Milestone 1).
   assert.ok((res1.messages[2].content as string).length < 88000, "log zone must compress");
   assert.ok((res1.messages[4].content as string).length < 62000, "json zone must compress");
 
-  // Next request: client resends originals; the already-compressed forms must
-  // be re-applied (frozen) and the new turn added.
+  // Resubmission of the same originals re-compresses deterministically to the
+  // same bytes (I2 — byte-stable send forms; the registry returns in M2).
   const req2 = [
     ...req1.map((m) => ({ ...m })),
-    { role: "user", content: "one more thing: check config.yaml" },
-    { role: "tool", tool_call_id: "c3", content: corpus("config.yaml") },
+    { role: "user", content: "one more thing" },
   ];
   const res2 = await engine.compress(req2);
-  assert.equal(res2.messages[2].content, res1.messages[2].content, "frozen compressed zone must not change");
-  assert.equal(res2.messages[4].content, res1.messages[4].content, "frozen compressed zone must not change");
+  assert.equal(res2.messages[2].content, res1.messages[2].content, "re-compressed log zone must be byte-identical");
+  assert.equal(res2.messages[4].content, res1.messages[4].content, "re-compressed json zone must be byte-identical");
   rmSync(dir, { recursive: true, force: true });
 });
 

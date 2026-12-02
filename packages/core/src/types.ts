@@ -1,10 +1,11 @@
 /**
  * Shared vocabulary for the tds compression engine.
  *
- * The wire vocabulary is deliberately OpenAI-compatible (what the Copilot API
- * speaks): messages with string or part-array content. Normalization of other
- * wire shapes (Anthropic /responses) happens upstream of the engine.
+ * The engine speaks OpenAI-compatible chat-completions messages (string or
+ * part-array content). Wire-neutral conversation types live in `ir.ts`; the
+ * protocol adapters decode/encode between wire shapes and `CanonicalRequest`.
  */
+import type { CacheProfile } from "./ir.ts";
 import type { WrapperSpec } from "./unwrap.ts";
 
 /** One part of a message content array. */
@@ -33,10 +34,6 @@ export type ContentType =
   | "log"
   | "search"
   | "diff"
-  | "tabular"
-  | "config"
-  | "html"
-  | "fragment"
   | "text";
 
 /** Context available to a compressor for one text block. */
@@ -140,11 +137,38 @@ export interface CcrConfig {
   maxEntries?: number;
 }
 
-/** Token-budget (aggressive history) settings. */
+/**
+ * Token-budget (aggressive history) settings.
+ *
+ * Kept for backward compatibility with the v1 CLI/e2e surface during
+ * Milestone 1. The v2 lifecycle engine (Milestone 2) replaces budget-driven
+ * history compression with atomic epoch rebasing; until then the field
+ * resolves but does not alter the birth-only pass.
+ */
 export interface BudgetConfig {
   enabled: boolean;
-  /** Target input-token ceiling for a request; compression of older zones begins above it. */
+  /** Target input-token ceiling for a request. */
   tokenBudget?: number;
+}
+
+/** Phase B atomic-rebase tuning knobs (env: TDS_REBASE_*). */
+export interface RebaseConfig {
+  /** Minimum turn age before an image is eligible for Class 1 eviction. */
+  imageMaxAgeTurns: number;
+  /** Minimum turn age before large assistant tool_call args fold (Class 3). */
+  toolArgMaxAgeTurns: number;
+  /** Minimum turn age before a tool observation is eligible for Class 4 aging. */
+  obsMaxAgeTurns: number;
+  /** Minimum reclaimable tokens before any atomic rebase fires. */
+  minReclaimTokens: number;
+}
+
+/** local-compute Context-Ceiling settings (env: TDS_LOCAL_*). */
+export interface LocalConfig {
+  /** Active context ceiling for local-compute (default 28_000). */
+  maxActiveTokens: number;
+  /** Optional idle rebase threshold (sec); 0 disables. */
+  idleRebaseSec: number;
 }
 
 /** Engine configuration (resolved from defaults + env + explicit overrides). */
@@ -155,28 +179,17 @@ export interface EngineConfig {
   protectedRoles: readonly string[];
   /**
    * Content patterns (regex source) that mark a block protected: matched
-   * blocks pass through regardless of type. v1 default: approval/plan markers.
+   * blocks pass through regardless of type. Default: approval/plan markers.
    */
   protectedPatterns: readonly string[];
   /** Max characters of one text block routed through a compressor. Larger passes through. Default 1_000_000. */
   maxBlockChars: number;
   ccr: CcrConfig;
   budget: BudgetConfig;
-  /**
-   * Optional LLM summarizer for prose (off by default — deterministic-first
-   * keeps zero extra model calls on resource-constrained local setups).
-   */
-  llmSummarizer?: {
-    baseURL: string;
-    model: string;
-    apiKey?: string;
-    /** Name of an env var to read the API key from (falls back to empty). */
-    apiKeyEnv?: string;
-    /** Max tokens for the summary output. Default 400. */
-    maxTokens?: number;
-    /** Timeout per call. Default 15_000 ms. */
-    timeoutMs?: number;
-  };
+  /** Cache regime override: `auto` | `short-ttl-cloud` | `persistent-cache` | `local-compute`. */
+  profile: CacheProfile | "auto";
+  local: LocalConfig;
+  rebase: RebaseConfig;
 }
 
 /** Resolved runtime configuration (all fields concrete). */
@@ -196,11 +209,15 @@ export interface ResolvedEngineConfig {
     enabled: boolean;
     tokenBudget: number;
   };
-  llmSummarizer?: {
-    baseURL: string;
-    model: string;
-    apiKey: string;
-    maxTokens: number;
-    timeoutMs: number;
+  profile: CacheProfile | "auto";
+  local: {
+    maxActiveTokens: number;
+    idleRebaseSec: number;
+  };
+  rebase: {
+    imageMaxAgeTurns: number;
+    toolArgMaxAgeTurns: number;
+    obsMaxAgeTurns: number;
+    minReclaimTokens: number;
   };
 }

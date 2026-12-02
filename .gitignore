@@ -7,3 +7,6 @@ coverage/
 evals/reports/
 packages/evals/reports/
 *.tsbuildinfo
+paper/
+*.jsonl.zstd
+*.jsonl.zst

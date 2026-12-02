@@ -1,7 +1,10 @@
 /**
- * Corpus tests: each compressor must (a) achieve a minimum ratio on the
- * deterministic fixtures and (b) preserve the preservation contract
+ * Corpus tests: each lean birth compressor must (a) achieve a minimum ratio
+ * on the deterministic fixtures and (b) preserve the preservation contract
  * (FATAL lines, file:line references, signatures, keys/structure).
+ *
+ * v2 removed the v1 html/tabular/config/text compressors — those content
+ * classes now pass through at birth (Phase B eviction reclaims them later).
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -9,15 +12,11 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import {
   CodeCompressor,
-  ConfigCrusher,
   ContentRouter,
   DiffCrusher,
-  HtmlExtractor,
   JsonCrusher,
   LogCrusher,
   SearchCrusher,
-  TabularCrusher,
-  TextCompressor,
 } from "../src/index.ts";
 
 const corpus = (name: string): string =>
@@ -54,20 +53,58 @@ test("log: ≥60%; the FATAL line survives verbatim", () => {
   assert.ok(out!.includes("expected 120_000 to be less than 120_000"), "error detail must survive");
 });
 
-test("search: ≥25%; file:line references and referenced files survive", () => {
+test("search: ≥25%; grouped-by-file output preserves every path and referenced files", () => {
   const c = new SearchCrusher();
   const inText = corpus("ripgrep.txt");
-  const out = c.compress(inText, { referencedPaths: ["packages/core/src/engine.ts"] });
+  const refPath = "packages/cli/src/server.ts";
+  const out = c.compress(inText, { referencedPaths: [refPath] });
   assert.ok(out, "must compress");
   assert.ok(ratio(inText, out) >= 0.25, `ratio ${ratio(inText, out).toFixed(3)}`);
-  // every path named in the input still appears in the output
+  // Every path named in the input still appears as a grouped header.
   const inPaths = new Set(inText.split("\n").map((l) => l.split(":")[0]).filter(Boolean));
-  const outPaths = new Set(out!.split("\n").map((l) => l.split(":")[0]).filter(Boolean));
-  for (const p of inPaths) assert.ok(outPaths.has(p), `path lost: ${p}`);
-  // referenced file's matches must all survive
-  const inRef = inText.split("\n").filter((l) => l.startsWith("packages/core/src/engine.ts:")).length;
-  const outRef = out!.split("\n").filter((l) => l.startsWith("packages/core/src/engine.ts:")).length;
-  assert.ok(outRef >= Math.min(15, inRef), `referenced file matches: ${inRef} in, ${outRef} out`);
+  const outHeaders = new Set(out!.split("\n").filter((l) => !/^\s/.test(l) && !l.includes("[tds:")).map((l) => l.trim()));
+  for (const p of inPaths) assert.ok(outHeaders.has(p), `path lost: ${p}`);
+  // Referenced file: its matches all survive (exempt from the per-file cap),
+  // rendered as indented `line: snippet` rows under a single header.
+  const lines = out!.split("\n");
+  const refIdx = lines.findIndex((l) => l === refPath);
+  assert.ok(refIdx >= 0, "referenced file header present");
+  let refRows = 0;
+  for (let i = refIdx + 1; i < lines.length && /^\s+\d+:/.test(lines[i]); i++) refRows++;
+  const inRef = inText.split("\n").filter((l) => l.startsWith(`${refPath}:`)).length;
+  // Referenced matches survive modulo intra-file dedup (identical contents
+  // collapse, which is safe) — so assert they are not capped away.
+  assert.ok(refRows >= 10 && refRows <= inRef, `referenced file matches survive (${inRef} in, ${refRows} out)`);
+});
+
+test("search: parses grouped-by-file ripgrep input and emits grouped output", () => {
+  const c = new SearchCrusher();
+  const grouped = [
+    "src/a.ts",
+    "12: match a one",
+    "45: match a two",
+    "src/b.ts",
+    "3: match b one",
+  ].join("\n") + "\n" + Array.from({ length: 12 }, (_, i) => `src/c.ts\n${i + 1}: c match ${i}`).join("\n");
+  const out = c.compress(grouped, NO_CTX);
+  assert.ok(out, "grouped input must compress");
+  const lines = out!.split("\n");
+  assert.ok(lines.includes("src/a.ts") && lines.includes("src/b.ts") && lines.includes("src/c.ts"), "each file header once");
+  assert.ok(lines.some((l) => /^\s+12: match a one/.test(l)), "indented line: snippet rows");
+  assert.ok(out!.length < grouped.length, "must shrink");
+});
+
+test("code: skips files explicitly referenced in the latest user turn", () => {
+  const c = new CodeCompressor();
+  const inText = corpus("code.ts");
+  const out = c.compress(inText, { referencedPaths: ["code.ts"], fileHint: "code.ts" });
+  assert.equal(out, null, "referenced file must not be crushed");
+});
+
+test("code: only fires on large reference dumps (>= 80 lines)", () => {
+  const c = new CodeCompressor();
+  const small = Array.from({ length: 79 }, (_, i) => `const v${i} = ${i};`).join("\n");
+  assert.equal(c.compress(small, NO_CTX), null, "under 80 lines must not fire");
 });
 
 test("diff: ≥40%; whole files keep every hunk + change line, reduced files keep header + tally", () => {
@@ -78,7 +115,6 @@ test("diff: ≥40%; whole files keep every hunk + change line, reduced files kee
   assert.ok(ratio(inText, out) >= 0.4, `ratio ${ratio(inText, out).toFixed(3)}`);
   const isChange = (l: string) =>
     (/^\+/.test(l) && !l.startsWith("+++")) || (/^-/.test(l) && !l.startsWith("---"));
-  // Split input into per-file sections and compare per output section.
   const splitFiles = (text: string) => {
     const sections = new Map<string, string[]>();
     let cur = "";
@@ -97,7 +133,6 @@ test("diff: ≥40%; whole files keep every hunk + change line, reduced files kee
     const outLines = outFiles.get(name);
     if (!outLines) continue; // file reduced to nothing? must not happen
     if (outLines.some((l) => l.startsWith("@@ "))) {
-      // kept whole: every hunk header and change line survives
       const inHunks = inLines.filter((l) => l.startsWith("@@ ")).length;
       const outHunks = outLines.filter((l) => l.startsWith("@@ ")).length;
       assert.equal(outHunks, inHunks, `${name}: hunk headers`);
@@ -107,61 +142,9 @@ test("diff: ≥40%; whole files keep every hunk + change line, reduced files kee
         `${name}: change lines`
       );
     } else {
-      // reduced: header + change tally survive
       assert.ok(outLines.some((l) => l.includes("[tds:") && /changed line/.test(l)), `${name}: tally`);
     }
   }
-});
-
-test("html: ≥60%; visible text survives, scripts/styles gone", () => {
-  const c = new HtmlExtractor();
-  const inText = corpus("page.html");
-  const out = c.compress(inText, NO_CTX);
-  assert.ok(out, "must compress");
-  assert.ok(ratio(inText, out) >= 0.6, `ratio ${ratio(inText, out).toFixed(3)}`);
-  assert.ok(out!.includes("Release 1.4.2"));
-  assert.ok(out!.includes("GITHUB_COPILOT_ENTERPRISE_URL"));
-  assert.ok(!out!.includes("console.log"));
-  assert.ok(!out!.includes("font:14px"));
-});
-
-test("config: ≥40%; every key/value survives", () => {
-  const c = new ConfigCrusher();
-  const inText = corpus("config.yaml");
-  const out = c.compress(inText, NO_CTX);
-  assert.ok(out, "must compress");
-  assert.ok(ratio(inText, out) >= 0.4, `ratio ${ratio(inText, out).toFixed(3)}`);
-  for (const line of inText.split("\n")) {
-    if (line.match(/^\s*[\w.$-]+:.*\S/)) assert.ok(out!.includes(line.trim()), `key line lost: ${line.trim()}`);
-  }
-});
-
-test("tabular: ≥70%; all data values survive in the JSON form", () => {
-  const c = new TabularCrusher();
-  const inText = corpus("metrics.csv");
-  const out = c.compress(inText, NO_CTX);
-  assert.ok(out, "must compress");
-  assert.ok(ratio(inText, out) >= 0.7, `ratio ${ratio(inText, out).toFixed(3)}`);
-  const parsed = JSON.parse(out!.split("\n[tds:")[0]);
-  // Statistical row dropping is the documented SmartCrusher bridge behavior:
-  // boundary rows always survive, distinct data rows may be sampled down.
-  // The fixture's numeric columns are uniform distributions, so the 2σ outlier
-  // rule keeps only the 10 boundary rows — assert the boundary floor, not a count.
-  assert.ok(parsed.rows.length >= 10, `boundary rows survive: ${parsed.rows.length}`);
-  assert.ok(parsed.rows.length <= 150, "never more rows than the source");
-  assert.ok(JSON.stringify(parsed.rows).includes("req_1000"));
-  assert.match(out!, /\d+ of \d+ array items/, "dropped rows must be noted");
-});
-
-test("text: ≥50%; first and last paragraphs survive", () => {
-  const c = new TextCompressor();
-  const inText = corpus("prose.md");
-  const out = c.compress(inText, NO_CTX);
-  assert.ok(out, "must compress");
-  assert.ok(ratio(inText, out) >= 0.5, `ratio ${ratio(inText, out).toFixed(3)}`);
-  const paras = inText.split("\n\n");
-  assert.ok(out!.includes(paras[0].slice(0, 60)), "first paragraph head must survive");
-  assert.ok(out!.includes(paras[paras.length - 1].slice(0, 60)), "last paragraph head must survive");
 });
 
 test("code: ≥25%; imports and signatures survive, dup runs collapsed", () => {
@@ -178,11 +161,10 @@ test("code: ≥25%; imports and signatures survive, dup runs collapsed", () => {
   assert.ok(dupRuns < inDupRuns, `dup run must collapse: ${inDupRuns} → ${dupRuns}`);
 });
 
-test("router: every corpus file routes to a compressor that wins", () => {
+test("router: every retained corpus file routes to a compressor that wins", () => {
   const router = ContentRouter.create();
   const files = [
-    "json-api-results.json", "build-log.txt", "ripgrep.txt", "multi.diff",
-    "page.html", "config.yaml", "metrics.csv", "prose.md", "code.ts",
+    "json-api-results.json", "build-log.txt", "ripgrep.txt", "multi.diff", "code.ts",
   ];
   for (const f of files) {
     const text = corpus(f);
@@ -196,11 +178,20 @@ test("router: every corpus file routes to a compressor that wins", () => {
   }
 });
 
+test("router: grouped-by-file ripgrep routes to search (not text)", () => {
+  const router = ContentRouter.create();
+  const grouped = Array.from({ length: 20 }, (_, i) => `src/a.ts\n${i + 1}: match ${i} in a.ts`).join("\n");
+  const r = router.route(grouped);
+  assert.equal(r.type, "search");
+  assert.ok(r.candidates.includes(router.compressors.search), "SearchCrusher must be a candidate");
+  const out = router.compressors.search.compress(grouped, NO_CTX);
+  assert.ok(out !== null && out.length < grouped.length, "grouped ripgrep must compress");
+});
+
 test("invariants: no compressor may grow its input (I3)", () => {
   const router = ContentRouter.create();
   const corpusFiles = [
-    "json-api-results.json", "build-log.txt", "ripgrep.txt", "multi.diff",
-    "page.html", "config.yaml", "metrics.csv", "prose.md", "code.ts",
+    "json-api-results.json", "build-log.txt", "ripgrep.txt", "multi.diff", "code.ts",
   ];
   const nasty = [
     "", "short", "x".repeat(100), "{}", "[]",

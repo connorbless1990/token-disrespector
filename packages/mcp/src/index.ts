@@ -72,6 +72,13 @@ export const TOOLS: ToolSpec[] = [
             "larger than maxChars; set it to the number of characters already returned.",
           default: 0,
         },
+        includeData: {
+          type: "boolean",
+          description:
+            "For image entries: also return the raw image bytes as an MCP image content block " +
+            "(base64). Default false. Ignored for text/tool_args entries and for images over 4 MiB.",
+          default: false,
+        },
       },
       required: ["hash"],
       additionalProperties: false,
@@ -88,6 +95,42 @@ export const TOOLS: ToolSpec[] = [
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
   },
 ];
+
+/**
+ * v2.1 opt-in meta-tool (`--defer-tools` / `TDS_DEFER_TOOLS=on`): load the full
+ * schemas for deferred tools by activating them in the proxy's tool registry.
+ */
+export const TDS_LOAD_TOOLS: ToolSpec = {
+  name: "tds_load_tools",
+  description:
+    "Load full schemas for deferred tools before calling them. When the model " +
+    "needs a tool whose schema was not present in the request (deferred by tds to " +
+    "save tokens), call this with the exact tool names to activate them; it returns " +
+    "each activated tool's full JSON schema as formatted text.",
+  inputSchema: {
+    type: "object",
+    properties: {
+      names: {
+        type: "array",
+        items: { type: "string" },
+        description: "Exact tool names to activate (from the deferred catalog).",
+      },
+    },
+    required: ["names"],
+    additionalProperties: false,
+  },
+};
+
+/**
+ * Tools exposed by `tools/list`. `tds_load_tools` is appended only when the
+ * deferred tool registry is opted in (`TDS_DEFER_TOOLS=on|1|true|yes`), so the
+ * default surface stays exactly `[tds_retrieve, tds_stats]`.
+ */
+export function listTools(env: Record<string, string | undefined> = process.env): ToolSpec[] {
+  const raw = env.TDS_DEFER_TOOLS?.toLowerCase();
+  const on = raw === "on" || raw === "1" || raw === "true" || raw === "yes";
+  return on ? [...TOOLS, TDS_LOAD_TOOLS] : TOOLS;
+}
 
 // NOTE: `code` is a plain property — parameter properties (readonly in a
 // constructor) are not erasable TS and break Node type stripping.
@@ -115,7 +158,7 @@ export async function dispatch(msg: Record<string, unknown>): Promise<unknown> {
     case "notifications/initialized":
       return null; // notification — no response
     case "tools/list":
-      return { tools: TOOLS };
+      return { tools: listTools() };
     case "tools/call": {
       const params = (msg.params ?? {}) as { name?: unknown; arguments?: Record<string, unknown> };
       switch (params.name) {
@@ -123,6 +166,8 @@ export async function dispatch(msg: Record<string, unknown>): Promise<unknown> {
           return handleRetrieve((params.arguments ?? {}) as Record<string, unknown>);
         case "tds_stats":
           return handleStats();
+        case "tds_load_tools":
+          return handleLoadTools((params.arguments ?? {}) as Record<string, unknown>);
         default:
           throw new JsonRpcError(-32602, `unknown tool: ${String(params.name)}`);
       }
@@ -144,7 +189,7 @@ function store(): CcrStore {
   return (sharedStore ??= new CcrStore());
 }
 
-async function retrieve(ref: string, options: { maxChars?: number; offset?: number }) {
+async function retrieve(ref: string, options: { maxChars?: number; offset?: number; includeData?: boolean }) {
   const result = await store().retrieve(ref, options);
   if (result) return result;
   // A long-lived MCP process cold-scans only once, but the PROXY (a separate
@@ -160,7 +205,8 @@ async function handleRetrieve(args: Record<string, unknown>): Promise<Record<str
   }
   const maxChars = Number.isFinite(args.maxChars as number) ? (args.maxChars as number) : DEFAULT_MAX_CHARS;
   const offset = Number.isFinite(args.offset as number) ? (args.offset as number) : 0;
-  const result = await retrieve(hash, { maxChars, offset });
+  const includeData = args.includeData === true;
+  const result = await retrieve(hash, { maxChars, offset, includeData });
   if (!result) {
     return {
       content: [
@@ -171,6 +217,13 @@ async function handleRetrieve(args: Record<string, unknown>): Promise<Record<str
       ],
       isError: true,
     };
+  }
+  if (result.kind === "image") {
+    const content: Record<string, unknown>[] = [{ type: "text", text: result.text }];
+    if (includeData && result.imageBase64 !== undefined && result.meta.byteSize <= 4 * 1024 * 1024) {
+      content.push({ type: "image", data: result.imageBase64, mimeType: result.meta.mimeType ?? "image/unknown" });
+    }
+    return { content };
   }
   const content: Record<string, unknown>[] = [{ type: "text", text: result.text }];
   if (result.truncated) {
@@ -192,6 +245,12 @@ async function handleStats(): Promise<Record<string, unknown>> {
   let before = 0;
   let after = 0;
   let saved = 0;
+  let estimatedCostRawUsd = 0;
+  let estimatedCostBilledUsd = 0;
+  let cacheBustPenaltyUsd = 0;
+  let estNetUsdSaved = 0;
+  let rebases = 0;
+  let peakActiveContext = 0;
   const files = (await readdir(statsDir).catch(() => [] as string[])).filter((f) => /^\d{4}-\d{2}-\d{2}\.jsonl$/.test(f)).sort();
   for (const f of files) {
     const raw = await readFile(path.join(statsDir, f), "utf8").catch(() => "");
@@ -210,6 +269,12 @@ async function handleStats(): Promise<Record<string, unknown>> {
         before += Number(s.tokensBefore) || 0;
         after += Number(s.tokensAfter) || 0;
         saved += Number(s.tokensSaved) || 0;
+        estimatedCostRawUsd += Number(s.estimatedCostRawUsd) || 0;
+        estimatedCostBilledUsd += Number(s.estimatedCostBilledUsd) || 0;
+        cacheBustPenaltyUsd += Number(s.cacheBustPenaltyUsd) || 0;
+        estNetUsdSaved += Number(s.estNetUsdSaved) || 0;
+        if (s.rebaseTriggered === true) rebases++;
+        if ((Number(s.activeContextTokens) || 0) > peakActiveContext) peakActiveContext = Number(s.activeContextTokens) || 0;
       } catch {
         /* skip malformed */
       }
@@ -218,10 +283,69 @@ async function handleStats(): Promise<Record<string, unknown>> {
   const lines = [
     `tds stats (home: ${home})`,
     `CCR cache: ${cache.entries} entr${cache.entries === 1 ? "y" : "ies"}, ${(cache.bytes / 1024).toFixed(1)} KiB`,
+    `  breakdown: text ${cache.byKind.text}, image ${cache.byKind.image}, tool_args ${cache.byKind.tool_args}`,
     `Proxied requests: ${requests} (tokens ${before} → ${after}, saved ${saved}${before > 0 ? `, ${((saved / before) * 100).toFixed(1)}%` : ""})`,
+    `Estimated $: raw $${estimatedCostRawUsd.toFixed(2)} → billed $${estimatedCostBilledUsd.toFixed(2)}, bust penalties $${cacheBustPenaltyUsd.toFixed(2)}, net saved $${estNetUsdSaved.toFixed(2)}`,
+    `Rebases: ${rebases}; peak active context: ${peakActiveContext} tok`,
   ];
   for (const [day, d] of [...days.entries()].reverse()) {
     lines.push(`  ${day}: ${d.requests} reqs, ${d.before} → ${d.after} tok, saved ${d.saved}`);
+  }
+  return { content: [{ type: "text", text: lines.join("\n") }] };
+}
+
+/**
+ * v2.1 `tds_load_tools`: activate deferred tools in the running proxy via its
+ * loopback-only control endpoint and return each activated schema as text.
+ * Gracefully reports an unreachable proxy or unknown names (never throws).
+ */
+async function handleLoadTools(args: Record<string, unknown>): Promise<Record<string, unknown>> {
+  const names = Array.isArray(args.names) ? args.names.filter((n): n is string => typeof n === "string") : [];
+  if (names.length === 0) {
+    return { content: [{ type: "text", text: "tds_load_tools: missing required `names` array." }], isError: true };
+  }
+  const proxyUrl = process.env.TDS_PROXY_URL ?? `http://127.0.0.1:${process.env.TDS_PROXY_PORT ?? 18788}`;
+  let res: Response;
+  try {
+    res = await fetch(`${proxyUrl}/_tds/activate-tools`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ names }),
+    });
+  } catch (e) {
+    return {
+      content: [
+        {
+          type: "text",
+          text: `tds_load_tools: proxy unreachable at ${proxyUrl} (${String(e)}). Is \`tds proxy --defer-tools\` running?`,
+        },
+      ],
+      isError: true,
+    };
+  }
+  if (!res.ok) {
+    return { content: [{ type: "text", text: `tds_load_tools: activate-tools returned HTTP ${res.status}.` }], isError: true };
+  }
+  let payload: Record<string, unknown>;
+  try {
+    payload = (await res.json()) as Record<string, unknown>;
+  } catch {
+    return { content: [{ type: "text", text: "tds_load_tools: proxy returned an invalid response." }], isError: true };
+  }
+  const activated = Array.isArray(payload.activated) ? (payload.activated as string[]) : [];
+  const schemas = (payload.schemas ?? {}) as Record<string, unknown>;
+  const lines: string[] = [];
+  if (activated.length > 0) {
+    lines.push(`Activated deferred tools: ${activated.join(", ")}`);
+    lines.push("");
+  }
+  for (const [name, schema] of Object.entries(schemas)) {
+    lines.push(`### ${name}`);
+    lines.push(typeof schema === "string" ? schema : JSON.stringify(schema, null, 2));
+    lines.push("");
+  }
+  if (activated.length === 0) {
+    lines.push("No tools were newly activated (names may be unknown, hot, or already active).");
   }
   return { content: [{ type: "text", text: lines.join("\n") }] };
 }

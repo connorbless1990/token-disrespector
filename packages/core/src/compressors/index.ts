@@ -6,25 +6,19 @@
  * first result that strictly shrinks the block; if none do, the block
  * passes through unchanged (fallback chain → passthrough, per the Headroom
  * contract).
+ *
+ * v2 keeps the five lean birth compressors: json, logs, diff, search, code.
  */
 import type { BlockCompressor, ContentType } from "../types.ts";
 import type { WrapperSpec } from "../unwrap.ts";
 import { detectAnyWrapper } from "../unwrap.ts";
-import { shapeStats } from "./fragment.ts";
 import { JsonCrusher } from "./json.ts";
 import { LogCrusher } from "./logs.ts";
 import { SearchCrusher } from "./search.ts";
 import { DiffCrusher } from "./diff.ts";
-import { ConfigCrusher } from "./config.ts";
-import { HtmlExtractor } from "./html.ts";
-import { TabularCrusher } from "./tabular.ts";
-import { TextCompressor } from "./text.ts";
 import { CodeCompressor } from "./code.ts";
-import { FragmentCrusher } from "./fragment.ts";
-import { TemplateReformatter } from "./template.ts";
 
-export { JsonCrusher, LogCrusher, SearchCrusher, DiffCrusher, ConfigCrusher, HtmlExtractor, TabularCrusher, TextCompressor, CodeCompressor, FragmentCrusher, TemplateReformatter };
-export { shapeStats, shapeOf, type ShapeStats } from "./fragment.ts";
+export { JsonCrusher, LogCrusher, SearchCrusher, DiffCrusher, CodeCompressor };
 
 const SAMPLE_CHARS = 12_000;
 
@@ -34,9 +28,27 @@ const LOG_LINE_RE = new RegExp(
   "^(\\s*)(\\d{4}-\\d{2}-\\d{2}[T ]\\d{2}:\\d{2}(:\\d{2})?([.+-]\\d+)?Z?|\\[\\d{4}-\\d{2}-\\d{2}[^\\]]*\\]|(TRACE|DEBUG|INFO|WARN|ERROR|FATAL)\\b)",
   "i"
 );
-const YAML_KEY_RE = /^\s*[\w.$-]+:(\s|$)/;
 const CODE_KW_RE =
   /\b(function|def |class |interface |import |from .+ import|const |let |var |package |struct |impl |fn |public |private |export )\b/;
+
+/** Grouped-by-file ripgrep: path headers + indented `N: snippet` match rows. */
+function groupedSearchFraction(nonEmpty: string[]): number {
+  if (nonEmpty.length < 10) return 0;
+  let rows = 0;
+  let headers = 0;
+  for (const l of nonEmpty) {
+    const t = l.trim();
+    if (/^\d{1,7}:\s/.test(t)) {
+      rows++;
+      continue;
+    }
+    if (t.length > 0 && t.length <= 400 && !/^\d{1,7}[-:]/.test(t)) {
+      if (/[\\/]/.test(t) || /^[A-Za-z0-9_.$@+-]+\.[A-Za-z0-9]{1,8}$/.test(t)) headers++;
+    }
+  }
+  if (headers === 0 || rows < 10) return 0;
+  return rows / nonEmpty.length;
+}
 
 export interface RouterResult {
   type: ContentType;
@@ -51,13 +63,7 @@ export interface CompressorSet {
   logs: BlockCompressor;
   search: BlockCompressor;
   diff: BlockCompressor;
-  config: BlockCompressor;
-  html: BlockCompressor;
-  tabular: BlockCompressor;
-  text: BlockCompressor;
   code: BlockCompressor;
-  fragment: BlockCompressor;
-  template: BlockCompressor;
 }
 
 export class ContentRouter {
@@ -73,13 +79,7 @@ export class ContentRouter {
       logs: new LogCrusher(),
       search: new SearchCrusher(),
       diff: new DiffCrusher(),
-      config: new ConfigCrusher(),
-      html: new HtmlExtractor(),
-      tabular: new TabularCrusher(),
-      text: new TextCompressor(),
       code: new CodeCompressor(),
-      fragment: new FragmentCrusher(),
-      template: new TemplateReformatter(),
     });
   }
 
@@ -93,7 +93,7 @@ export class ContentRouter {
     const unwrap = detectAnyWrapper(text);
     const doc = unwrap ? unwrap.inner : text;
     if (doc.length < 200) {
-      return { type: "text", candidates: [this.compressors.text], unwrap: unwrap ?? undefined };
+      return { type: "text", candidates: [], unwrap: unwrap ?? undefined };
     }
     const sample = doc.slice(0, SAMPLE_CHARS);
     const lines = sample.split("\n");
@@ -110,16 +110,13 @@ export class ContentRouter {
     if ((first === "{" || first === "[") && doc.length < 512 * 1024) {
       try {
         JSON.parse(doc);
-        return tag({ type: "json", candidates: [this.compressors.json, this.compressors.text] });
+        return tag({ type: "json", candidates: [this.compressors.json] });
       } catch {
         // not valid JSON; continue to other detectors
       }
     }
 
     // 2. Unified diff — `@@` hunks and `diff --git` headers are the signal.
-    // The ratio threshold stays low because unchanged context dominates
-    // large diffs; requiring both kinds of header avoids misrouting code
-    // that contains markdown `---` rules or decorator lines.
     const gitHdr = nonEmpty.filter((l) => l.startsWith("diff --git ")).length;
     const aHdr = nonEmpty.filter((l) => /^--- a\//.test(l)).length;
     const bHdr = nonEmpty.filter((l) => /^\+\+\+ b\//.test(l)).length;
@@ -129,67 +126,27 @@ export class ContentRouter {
       (gitHdr >= 2 && hunk >= 2 && (gitHdr + hunk) / nonEmpty.length > 0.05) ||
       frac(DIFF_HEADER_RE) > 0.3;
     if (diffish) {
-      return tag({ type: "diff", candidates: [this.compressors.diff, this.compressors.text] });
+      return tag({ type: "diff", candidates: [this.compressors.diff] });
     }
 
     // 3. Logs — checked BEFORE search: ISO-timestamped lines
-    // (`2026-09-21T10:00:01.123Z ...`) also match the search `path:line:`
-    // pattern, and a timestamp+level is the stronger signal.
+    //    (`2026-09-21T10:00:01.123Z ...`) also match the search `path:line:`
+    //    pattern, and a timestamp+level is the stronger signal.
     if (frac(LOG_LINE_RE) > 0.4) {
-      // LogCrusher v2 template-mines internally (lossy); the standalone
-      // TemplateReformatter (lossless) is the CCR-off-safe fallback.
-      return tag({ type: "log", candidates: [this.compressors.logs, this.compressors.template, this.compressors.text] });
+      return tag({ type: "log", candidates: [this.compressors.logs] });
     }
 
-    // 4. Search results (file:line:content)
-    if (frac(SEARCH_LINE_RE) > 0.6) {
-      return tag({ type: "search", candidates: [this.compressors.search, this.compressors.logs, this.compressors.text] });
+    // 4. Search results (file:line:content OR grouped-by-file ripgrep)
+    if (frac(SEARCH_LINE_RE) > 0.6 || groupedSearchFraction(nonEmpty) > 0.5) {
+      return tag({ type: "search", candidates: [this.compressors.search, this.compressors.logs] });
     }
 
-    // 5. HTML
-    if ((sample.match(/<[a-zA-Z]/g) ?? []).length > 8 && sample.includes("</")) {
-      return tag({ type: "html", candidates: [this.compressors.html, this.compressors.text] });
-    }
-
-    // 6. Tabular
-    const firstLine = nonEmpty[0] ?? "";
-    const delim = [",", "\t", ";"].find((d) => {
-      const firstCount = firstLine.split(d).length - 1;
-      if (firstCount < 2) return false;
-      const consistent = nonEmpty.slice(0, 20).filter((l) => l.split(d).length - 1 === firstCount).length;
-      return consistent > nonEmpty.slice(0, 20).length * 0.7;
-    });
-    if (delim || (firstLine.includes("|") && nonEmpty[1]?.match(/^\s*\|?[\s:|-]+\|/))) {
-      return tag({
-        type: "tabular",
-        candidates: [this.compressors.tabular, this.compressors.fragment, this.compressors.template, this.compressors.text],
-      });
-    }
-
-    // 7. Config (YAML/TOML/INI) — a sliced config keeps the fragment as a
-    //    fallback: ConfigCrusher only strips comments/blanks/duplicates, so
-    //    a 700-line slice with unique values falls through to the fragment.
-    if (frac(YAML_KEY_RE) > 0.5) {
-      return tag({
-        type: "config",
-        candidates: [this.compressors.config, this.compressors.fragment, this.compressors.template, this.compressors.text],
-      });
-    }
-
-    // 8. Structural fragment (work package A2): a block that is a SLICE of a
-    //    larger document — chunked/truncated indented JSON, key-value dumps.
-    //    Checked after the specialized detectors so they keep priority.
-    const frag = shapeStats(nonEmpty);
-    if (frag.mode !== null) {
-      return tag({ type: "fragment", candidates: [this.compressors.fragment, this.compressors.text] });
-    }
-
-    // 9. Code
+    // 5. Code
     if (frac(CODE_KW_RE) > 0.04 && lines.some((l) => /^\s{2,}\S/.test(l))) {
-      return tag({ type: "code", candidates: [this.compressors.code, this.compressors.template, this.compressors.text] });
+      return tag({ type: "code", candidates: [this.compressors.code] });
     }
 
-    // 10. Plain text
-    return tag({ type: "text", candidates: [this.compressors.text, this.compressors.template] });
+    // 6. Plain text / unrecognized — no compressor matches; passthrough.
+    return tag({ type: "text", candidates: [] });
   }
 }
