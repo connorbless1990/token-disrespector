@@ -118,8 +118,11 @@ output untouched):
 | Claude Fable 5.2 ($8 / $0.20 / $10 / $40) | $6.86 → $8.89 (+29.6% more) | $10.75 → **$8.89 (-17.3%)** | $10.88 → $12.91 (+18.7%) · $14.77 → **$12.91 (-12.6%)** |
 
 Fable's 50× write-to-read gap ($10 write vs $0.20 read) makes nonstop warm
-rewrites cost more flat; savings come from dodging the >200k tier or riding
-free expired caches during pauses.
+rewrites cost more flat; savings come from dodging a long-context cliff or
+riding free expired caches during pauses. See
+[Prefix-Cache Thrashing on Local vs. Cloud Models](docs/cache-thrashing-and-pricing.md)
+for a Q&A on why this happened, how local MLX and cloud models differ, and how
+`v2.2` fixed both.
 
 **2. Gemini — 3.1 Pro & 4 Neon** (30-step nonstop sprint; proxy removed 1.69M
 input tokens; 36.2k output untouched):
