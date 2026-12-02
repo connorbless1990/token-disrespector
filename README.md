@@ -68,8 +68,8 @@ cases alongside the good ones so the numbers never look "too good."
 
 ### A. Real live sessions (actual bills, zero mock data)
 
-**Nonstop 54-turn Claude Fable 5.2 coding sprint** (zero pauses > 4 min,
-mostly Markdown docs — the hardest case for any prose-leaning workload):
+**Claude Fable 5.2 — nonstop 54-turn sprint** (zero pauses > 4 min, mostly
+Markdown docs):
 
 | Metric | Raw | With `tds` |
 |---|---|---|
@@ -77,13 +77,11 @@ mostly Markdown docs — the hardest case for any prose-leaning workload):
 | Peak prompt size | ~345k tokens | **158k** (ended Turn 54 at **74.6k**) |
 | Turns over Anthropic's 200k surcharge cliff | 31 of 54 | **0 of 54** |
 
-A direct no-`tds` run on the same repo crossed 200k tokens by step 16. Cache
-stability stayed clean throughout: **46/46 warm turns hit 100.0% exact prompt
-cache**, with 7 clean history cleanups and 0 errors.
+A no-`tds` run on the same repo crossed 200k by step 16. **46/46 warm turns
+hit 100.0% exact prompt cache**, 7 clean cleanups, 0 errors.
 
-**Exact input-cost math on those 54 turns.** Cleaning up history costs extra
-cache writes up front (here `+348k` tokens) to save far more cache reads
-(here `7.24M` tokens). Whether that's a win depends on the provider's pricing:
+**Input-cost math on those 54 turns.** Cleanups trade `+348k` cache writes for
+`7.24M` cache reads:
 
 | Tier (in / cache read / cache write) | Flat | Counting the 2× >200k tier |
 |---|---|---|
@@ -92,20 +90,43 @@ cache writes up front (here `+348k` tokens) to save far more cache reads
 | Opus ($15 / $1.50 / $18.75) | $25.44 → **$21.10 (-17.1%)** | $42.27 → **$21.10 (-50.1%)** |
 | … incl. 100.4k output tokens | $32.97 → **$28.63 (-13.2%)** | $49.80 → **$28.63 (-42.5%)** |
 
-The honest caveat: on **ultra-cheap cache-read tiers** (50× write-to-read
-ratio, like $10 write vs $0.20 read), nonstop warm cleanups can actually cost
-**more** on the flat tier — `$6.86 → $8.89` (+$2.03). They only save money
-(`$10.75 → $8.89`, -17.3%) by dodging the >200k surcharge. That's exactly why
-real sessions with natural pauses save far more: cache writes are free once
-the cloud cache has expired anyway.
+Caveat: ultra-cheap cache-read tiers (50× write-to-read, like $10 write vs
+$0.20 read) make nonstop warm cleanups cost **more** flat — `$6.86 → $8.89`
+(+$2.03) — and only save by dodging the >200k surcharge (`$10.75 → $8.89`,
+-17.3%). Real sessions with pauses save more: cache writes are free once the
+cloud cache expires.
 
-**Real 55-turn human-paced Gemini session** (with natural pauses): **~53% net
-input-dollar reduction**, 9/9 cleanups rode free expired-cache windows, 0
-cache drift.
+**Gemini 4 Neon — 31-request nonstop sprint (4 cleanups):**
 
-**Real 16-turn Gemini 4 Neon sprint:** **41.3% fewer message tokens**
-(`794k → 466k`), peak prompt cut from `102.5k` to `44.6k` at Turn 16, 100%
-exact warm cache hits, ~11 ms average proxy overhead.
+| Metric | Raw | With `tds` |
+|---|---|---|
+| Message tokens | 2.40M | **710k (-70.4%)** |
+| API input tokens (36.4k output untouched) | 3.20M | **1.51M (-52.7%)** |
+
+| Tier (in / cache read / out) | Input $ | Total (incl. output) |
+|---|---|---|
+| Gemini Pro, 10% cache ($2.00 / $0.20 / $12) | $0.96 → **$0.83** (-$0.13 · -13.2%) | $1.39 → **$1.27** (-9.1%) |
+| Gemini 2.5 Pro, 10% cache ($1.25 / $0.125 / $10) | $0.60 → **$0.52** (-$0.08 · -13.2%) | $0.96 → **$0.88** (-8.2%) |
+| Gemini 2.5 Pro, 25% cache ($1.25 / $0.3125 / $10) | $1.17 → **$0.75** (-$0.42 · -35.8%) | $1.53 → **$1.11** (-27.3%) |
+
+**Gemini 4 Neon — 16-request short burst (pre-cooldown build):**
+
+| Metric | Raw | With `tds` |
+|---|---|---|
+| Message tokens | 794k | **466k (-41.3%)** |
+| API input tokens (29.4k output untouched) | 1.20M | **876k (-27.2%)** |
+| Final turn prompt | 102.5k | **44.6k** |
+
+100% warm cache hits, ~11 ms proxy overhead. Input $ at 10% cache
+($2.00/$0.20): `$0.44 → $0.53` (+$0.10 · **+22.4% more**); at $1.25/$0.125:
+`$0.27 → $0.33` (+$0.06 · +22.4%); at 25% cache ($1.25/$0.3125):
+`$0.48 → $0.46` (-$0.02 · -3.7%).
+
+Ended 3 turns after two back-to-back cleanups — no turns left to earn back the
+rewrite (that's why there's a 6-turn/12-turn cooldown now).
+
+**55-turn human-paced Gemini trace** (natural pauses): **~53% net input-$
+saved**, 9/9 cleanups free during pauses, 0 cache breaks.
 
 ### B. Repeatable synthetic benchmarks (run them locally to verify)
 
