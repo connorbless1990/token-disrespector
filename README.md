@@ -82,62 +82,55 @@ pauses > 4 min):
 | Cache reads | 3,592,752 (93.9%) | 3,931,577 (82.9% · 46/46 warm turns = 100%) |
 | Cache writes | 234,899 | 810,353 (incl. 7 warm cleanups, 0 errors) |
 | Output tokens | 67,028 | 100,397 |
-| Avg speed | 99.4 tok/s | 90.3 tok/s |
+| Decode speed (first → last chunk) | 103.0 tok/s | 95.8 tok/s |
 
 **2. Gemini 4 Neon — With `tds` vs. Without `tds`** (nonstop sprints, zero
 pauses > 4 min):
 
-| Metric (raw API) | Without `tds` (10 steps) | With `tds` (15 steps, pre-cooldown) | With `tds` (30 steps) |
-|---|---:|---:|---:|
-| Total API input tokens | 629,488 | 876,168 | 1,513,384 |
-| Avg input / step | 62,949 | **58,411 (-7.2%)** | **50,446 (-19.9%)** |
-| Peak prompt size | 96,146 | 102,511 | 94,365 |
-| Final-step prompt size | 96,146 | **44,561 (-53.7%)** | **57,088 (-40.6%)** |
-| Uncached input | 100,245 | 198,316 (2 cleanups) | 293,595 (4 cleanups) |
-| Cache reads | 529,243 (84.1%) | 677,852 (77.4%) | 1,219,789 (80.6%) |
-| Output tokens | 10,227 | 29,097 | 36,235 |
-| Avg speed | 80.7 tok/s | 84.8 tok/s | 80.3 tok/s |
+| Metric (raw API) | Without `tds` (10 steps) | With `tds` (30 steps) |
+|---|---:|---:|
+| Total API input tokens | 629,488 | 1,513,384 |
+| Avg input / step | 62,949 | **50,446 (-19.9%)** |
+| Peak prompt size | 96,146 | 94,365 |
+| Final-step prompt size | 96,146 | **57,088 (-40.6%)** |
+| Uncached input | 100,245 | 293,595 (4 cleanups) |
+| Cache reads | 529,243 (84.1%) | 1,219,789 (80.6%) |
+| Output tokens | 10,227 | 36,235 |
+| Decode speed (first → last chunk) | 208.0 tok/s | 389.7 tok/s |
 
 Proxy overhead measured ~11 ms/req on Neon and ~20 ms/req on Fable; 0
-warm-turn cache breaks on either model.
+warm-turn cache breaks on either model (Gemini counts thinking tokens in
+output, so decode speed looks faster than visible text).
 
 ### B. Estimated dollar impact (counterfactual pricing math)
 
 What the `tds` runs above would have cost without `tds` on the exact same
-turns, priced across public tiers.
+turns, priced at frontier-tier public pricing.
 
-**1. Claude Fable 5.2** (53-step nonstop sprint — proxy removed 6.89M input
-tokens; traded +348k cache writes for 7.24M fewer cache reads):
+**1. Claude — Opus & Fable** (53-step nonstop sprint; proxy removed 6.89M
+input tokens, traded +348k cache writes for 7.24M fewer cache reads; 100.4k
+output untouched):
 
-| Pricing tier (in / cache read / cache write) | Input $ (flat) | Input $ (w/ 2× >200k tier) | Total bill incl. 100.4k output (flat / w/ >200k) |
+| Frontier model (in / cache read / cache write / out) | Input $ (flat) | Input $ (w/ 2× >200k tier) | Total bill incl. output (flat · w/ >200k) |
 |---|---|---|---|
-| Sonnet ($3 / $0.30 / $3.75) | $5.09 → **$4.22 (-17.1%)** | $8.45 → **$4.22 (-50.1%)** | $6.59 → **$5.73 (-13.2%)** · $9.96 → **$5.73 (-42.5%)** |
-| Opus ($15 / $1.50 / $18.75) | $25.44 → **$21.10 (-17.1%)** | $42.27 → **$21.10 (-50.1%)** | $32.97 → **$28.63 (-13.2%)** · $49.80 → **$28.63 (-42.5%)** |
+| Claude Opus 4.6 ($5 / $0.50 / $6.25 / $25) | $8.48 → **$7.03 (-17.1%)** | $14.09 → **$7.03 (-50.1%)** | $10.99 → **$9.54 (-13.2%)** · $16.60 → **$9.54 (-42.5%)** |
+| Claude Opus 4.1 ($15 / $1.50 / $18.75 / $75) | $25.44 → **$21.10 (-17.1%)** | $42.27 → **$21.10 (-50.1%)** | $32.97 → **$28.63 (-13.2%)** · $49.80 → **$28.63 (-42.5%)** |
+| Claude Fable 5.2 ($8 / $0.20 / $10 / $40) | $6.86 → $8.89 (+29.6% more) | $10.75 → **$8.89 (-17.3%)** | $10.88 → $12.91 (+18.7%) · $14.77 → **$12.91 (-12.6%)** |
 
-On 50× write-to-read tiers ($10 write / $0.20 read), nonstop warm cleanups
-cost more flat ($6.86 → $8.89, +$2.03) and only save by avoiding the >200k
-tier ($10.75 → $8.89, -17.3%).
+Fable's 50× write-to-read gap ($10 write vs $0.20 read) makes nonstop warm
+rewrites cost more flat; savings come from dodging the >200k tier or riding
+free expired caches during pauses.
 
-**2. Gemini 4 Neon** (30-step sprint vs. 15-step pre-cooldown burst):
+**2. Gemini — 3.1 Pro & 4 Neon** (30-step nonstop sprint; proxy removed 1.69M
+input tokens; 36.2k output untouched):
 
-- **30-step sprint** (proxy removed 1.69M input tokens; 36.2k output
-  untouched):
+| Frontier model (in / cache read / out) | Input $ | Total (incl. output) |
+|---|---|---|
+| Gemini 3.1 Pro, 10% cache ($2.00 / $0.20 / $12) | $0.96 → **$0.83 (-13.2%)** | $1.39 → **$1.27 (-9.1%)** |
+| Gemini 4 Neon, 25% cache ($2.00 / $0.50 / $12) | $1.87 → **$1.20 (-35.8%)** | $2.30 → **$1.63 (-29.0%)** |
 
-  | Pricing tier (in / cache read / out) | Input $ | Total (incl. output) |
-  |---|---|---|
-  | Gemini Pro, 10% cache ($2.00 / $0.20 / $12) | $0.96 → **$0.83 (-13.2%)** | $1.39 → **$1.27 (-9.1%)** |
-  | Gemini 2.5 Pro, 10% cache ($1.25 / $0.125 / $10) | $0.60 → **$0.52 (-13.2%)** | $0.96 → **$0.88 (-8.2%)** |
-  | Gemini 2.5 Pro, 25% cache ($1.25 / $0.3125 / $10) | $1.17 → **$0.75 (-35.8%)** | $1.53 → **$1.11 (-27.3%)** |
-
-- **15-step burst (pre-cooldown):** input $ at 10% cache went `$0.44 → $0.53`
-  (+$0.10 · **+22.4% more**) at $2/$0.20, `$0.27 → $0.33` (+$0.06) at
-  $1.25/$0.125, and `$0.48 → $0.46` (-3.7%) at 25% cache. Ended 3 turns after
-  two back-to-back cleanups — no turns left to earn back the rewrite (now
-  guarded by the 6-turn/12-turn cooldown).
-
-**3. Real 55-turn human-paced Gemini trace** (replay estimate with natural
-pauses): **~53% net input-$ saved**, 9/9 cleanups free when the cloud cache
-expired during pauses, 0 cache breaks.
+**3. Real 55-turn human-paced Gemini trace** (with natural pauses): **~53% net
+input-$ saved**, 9/9 cleanups free during pauses, 0 cache breaks.
 
 ### C. Repeatable synthetic benchmarks (run locally)
 
