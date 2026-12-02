@@ -66,8 +66,8 @@ Three things are load-bearing and PRs that break them will be rejected:
 
 ## Reporting bugs
 
-Use the issue templates. For security issues, follow [SECURITY.md](SECURITY.md)
-instead — never open a public issue for a vulnerability.
+Use the issue templates. For security issues, report privately through GitHub
+Security Advisories — never open a public issue for a vulnerability.
 
 ## Licence
 

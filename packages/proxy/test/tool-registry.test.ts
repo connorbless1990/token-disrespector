@@ -471,7 +471,7 @@ test("proxy: env TDS_DEFER_TOOLS=on resolves deferTools", async () => {
 });
 
 // ---------------------------------------------------------------------------
-// 8. Regression tests (Lead Orchestrator review round 1)
+// 8. Regression tests
 // ---------------------------------------------------------------------------
 
 test("Anthropic: cache_control breakpoint lands on the rebuilt tools tail and never leaks into cached rawWire", () => {

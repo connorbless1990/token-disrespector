@@ -37,7 +37,7 @@ Exact shape (`dsh-mcp-client/README.md` "Minimal configuration"):
         transport: stdio
         command: node
         args: ["<tds repo>/packages/mcp/src/index.ts"]   # needs Node >= 23.6 (type stripping)
-        env: { TDS_HOME: /Users/akshaysingh/.ctxroom }
+        env: { TDS_HOME: /Users/you/.ctxroom }
 ```
 
 - Tools surface as `mcp__tds__tds_retrieve` / `mcp__tds__tds_stats`

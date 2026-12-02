@@ -6,7 +6,7 @@
         serverName: tds
         transport: stdio
         command: node
-        args: ["/Users/akshaysingh/Dev/Deepseek/packages/mcp/src/index.ts"]
+        args: ["/path/to/token-disrespector/packages/mcp/src/index.ts"]
         env:
-          TDS_HOME: /Users/akshaysingh/.ctxroom
+          TDS_HOME: /Users/you/.ctxroom
         failOnStartupError: true
