@@ -84,6 +84,11 @@ We fixed both sides in `packages/core` and `packages/proxy`:
   
   For cliff-bearing models, `CacheModel` tracks closed-loop overhead (`usage.inputTokens - estimatedInputTokens` + tool schemas) and fires one clean deep sweep `20k` tokens before the cliff (`reason: "context-cliff"`), preventing the `2×–5×` step-change bill.
 
+**Live verification on Claude Fable 5.2 (`v2.1` 53-step vs. `v2.2` 51-step nonstop sprints, ~100.3k output each):**
+- Warm rebases dropped from **7 → 3** (only firing at `75%–84%` dead weight, 14–18 turns apart).
+- Upstream cache hit rate rose from **`82.9%` → `90.4%`** (`46/46` warm turns = `100%` hits), cutting `$10/M` cache writes by `28%` (`810k → 581k`).
+- Actual Fable 5.2 input spend dropped from **`$8.89` → `$6.90`** (`−$1.99` / `−22.4%`), flipping flat-tier Fable from a `+$2.03` loss in `v2.1` to a **`−6.7%` input (`−4.3%` total) net savings** (`$7.39 → $6.90`).
+
 ---
 
 ### Q: Why did the two fixes take different shapes?
