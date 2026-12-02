@@ -101,6 +101,8 @@ export class CcrStore {
    */
   private knownCount = -1;
   private evictionDue = 0;
+  private capInFlight: Promise<void> | null = null;
+  private capRecheck = false;
   private coldScanDone = false;
 
   constructor(options: CcrOptions = {}) {
@@ -344,22 +346,41 @@ export class CcrStore {
    * ledger says the cap was crossed (or the count is unknown after a cold
    * start), and the scan re-baselines the ledger.
    */
-  private async enforceCap(): Promise<void> {
-    if (this.maxEntries <= 0) return;
-    if (this.knownCount >= 0 && this.knownCount <= this.maxEntries) return;
-    const entries = await this.allEntries();
-    this.knownCount = entries.length;
-    if (entries.length <= this.maxEntries) return;
-    entries.sort((a, b) => a.mtimeMs - b.mtimeMs);
-    const excess = entries.length - this.maxEntries;
-    for (let i = 0; i < excess; i++) {
-      const e = entries[i];
-      if (e) {
-        await unlink(e.file).catch(() => {});
-        await unlink(this.sidecarFor(e.file)).catch(() => {});
-      }
+  private enforceCap(): Promise<void> {
+    if (this.maxEntries <= 0) return Promise.resolve();
+    if (this.capInFlight) {
+      this.capRecheck = true;
+      return this.capInFlight;
     }
-    this.knownCount -= excess;
+    if (this.knownCount >= 0 && this.knownCount <= this.maxEntries) return Promise.resolve();
+    this.capInFlight = this.runEnforceCap().finally(() => {
+      this.capInFlight = null;
+    });
+    return this.capInFlight;
+  }
+
+  private async runEnforceCap(): Promise<void> {
+    do {
+      this.capRecheck = false;
+      const entries = await this.allEntries();
+      this.knownCount = entries.length;
+      if (entries.length <= this.maxEntries) continue;
+      entries.sort((a, b) => a.mtimeMs - b.mtimeMs);
+      const excess = entries.length - this.maxEntries;
+      let removed = 0;
+      for (let i = 0; i < excess; i++) {
+        const e = entries[i];
+        if (e) {
+          const ok = await unlink(e.file).then(
+            () => true,
+            () => false
+          );
+          if (ok) removed++;
+          await unlink(this.sidecarFor(e.file)).catch(() => {});
+        }
+      }
+      this.knownCount = Math.max(0, this.knownCount - removed);
+    } while (this.capRecheck || this.knownCount > this.maxEntries);
   }
 
   private async coldScan(): Promise<void> {
