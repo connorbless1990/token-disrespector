@@ -223,7 +223,7 @@ export interface RegimeResult {
   readonly falsePositiveColdBusts: number;
   readonly peakRawContext: number;
   readonly peakV2Context: number;
-  readonly rebases: { total: number; cold: number; warm: number; ceiling: number; idle: number; other: number };
+  readonly rebases: { total: number; cold: number; warm: number; cliff: number; ceiling: number; idle: number; other: number };
   readonly postRebaseMaxActiveContext: number | null;
   readonly maxActiveTokens: number;
   readonly ccStored: number;
@@ -394,7 +394,7 @@ async function runRegime(session: FixtureSession, regime: Regime, ccrDir: string
   let falsePositiveColdBusts = 0;
   let peakRawContext = 0;
   let peakV2Context = 0;
-  const rebases = { total: 0, cold: 0, warm: 0, ceiling: 0, idle: 0, other: 0 };
+  const rebases = { total: 0, cold: 0, warm: 0, cliff: 0, ceiling: 0, idle: 0, other: 0 };
   let postRebaseMaxActiveContext = -1;
   let rebaseCount = 0;
 
@@ -415,6 +415,7 @@ async function runRegime(session: FixtureSession, regime: Regime, ccrDir: string
       switch (tm.rebaseReason) {
         case "cold-window": rebases.cold++; break;
         case "eq2-warm": rebases.warm++; break;
+        case "context-cliff": rebases.cliff++; break;
         case "local-context-ceiling": rebases.ceiling++; break;
         case "local-idle": rebases.idle++; break;
         default: rebases.other++; break;
@@ -767,7 +768,7 @@ function renderTable(result: ReplayResult): string {
     const netPct = fmtPct(r.netReductionPct).padStart(7);
     const bust = fmtPct(r.bustPctOfGross).padStart(7);
     const drifts = String(r.drifts).padStart(7);
-    const rebases = `${r.rebases.total}(${r.rebases.cold}c/${r.rebases.warm}w/${r.rebases.ceiling}x)`;
+    const rebases = `${r.rebases.total}(${r.rebases.cold}c/${r.rebases.warm}w/${r.rebases.cliff}cl/${r.rebases.ceiling}x)`;
     lines.push(`${name}${tok}${inputPct}  ${dollars}${netPct}${bust}${drifts}  ${rebases}`);
   }
   lines.push("");

@@ -572,6 +572,119 @@ test("anthropic Phase B rebase drops thinking in the frozen prefix AND the rebas
   }
 });
 
+// ---------------------------------------------------------------------------
+// Local hysteresis deep sweep (Pass 2) + ceiling cooldown
+// ---------------------------------------------------------------------------
+
+test("local-compute hysteresis: a young bulky observation is swept in ONE ceiling turn to ≤ floor; protected block untouched; no thrash", async () => {
+  const h = makeHarness({ profile: "local-compute", local: { maxActiveTokens: 2000, idleRebaseSec: 0 } });
+  try {
+    const m0 = txt("user", "run the suite", 0);
+    const smallProtected = toolResult(1, "c_p", "/src/a.ts\napproval required: keep this exact block", "read");
+    // ~2.3k tokens — crosses the 2000 ceiling; age 1 at turn 2.
+    const bigObs = toolResult(2, "c_big", "PASS suite_case_42_assertion\n".repeat(300), "bash");
+    await h.process([m0, smallProtected, bigObs]); // turn 1
+    h.tick(1000);
+
+    const r2 = await h.process([m0, smallProtected, bigObs, txt("user", "next", 3)]);
+    assert.equal(r2.rebaseTriggered, true, "ceiling must trigger");
+    assert.equal(r2.rebaseReason, "local-context-ceiling");
+    assert.ok(r2.activeContextTokens <= Math.round(2000 * 0.70), `swept to ${r2.activeContextTokens} ≤ floor 1400`);
+
+    // Protected block is untouched by the deep sweep.
+    assert.equal(r2.request.messages[1].parts[0].kind, "tool_result");
+    assert.equal((r2.request.messages[1].parts[0] as { content: string }).content, "/src/a.ts\napproval required: keep this exact block");
+
+    // The bulky observation became an aged stub.
+    assert.match((r2.request.messages[2].parts[0] as { content: string }).content, /\[tds:aged [0-9a-f]{12}/);
+
+    // Subsequent turn does not thrash consecutively.
+    h.tick(1000);
+    const r3 = await h.process([m0, smallProtected, bigObs, txt("user", "next", 3), txt("user", "more", 4)]);
+    assert.equal(r3.rebaseTriggered, false, "no consecutive ceiling thrash");
+  } finally {
+    h.cleanup();
+  }
+});
+
+test("local-compute ceiling cooldown: protected bulk keeps context over ceiling; next 2 turns stay quiet", async () => {
+  const h = makeHarness({ profile: "local-compute", local: { maxActiveTokens: 2000, idleRebaseSec: 0 } });
+  try {
+    const m0 = txt("user", "run the suite", 0);
+    const protectedBulk = toolResult(1, "c_p", "/src/a.ts\n" + "approval required: confirm before proceeding\n".repeat(200), "read");
+    const u1 = toolResult(2, "c_u1", "PASS suite_case_42_assertion\n".repeat(60), "bash");
+    const u2 = toolResult(5, "c_u2", "PASS suite_case_42_assertion\n".repeat(60), "bash");
+
+    await h.process([m0, protectedBulk, u1]); // turn 1
+    h.tick(1000);
+
+    // Turn 2: ceiling fires and evicts u1 (unprotected); protectedBulk stays,
+    // so the context remains over the ceiling.
+    const r2 = await h.process([m0, protectedBulk, u1, txt("user", "next", 3)]);
+    assert.equal(r2.rebaseTriggered, true);
+    assert.equal(r2.rebaseReason, "local-context-ceiling");
+
+    // Turn 3 (cooldown 1) and turn 4 (cooldown 2): quiet even though the
+    // protected bulk still keeps active context over the ceiling.
+    h.tick(1000);
+    const r3 = await h.process([m0, protectedBulk, u1, txt("user", "next", 3), txt("user", "t3", 4)]);
+    assert.equal(r3.rebaseTriggered, false, "cooldown turn 1 stays quiet");
+
+    h.tick(1000);
+    const r4 = await h.process([m0, protectedBulk, u1, txt("user", "next", 3), txt("user", "t3", 4), u2]);
+    assert.equal(r4.rebaseTriggered, false, "cooldown turn 2 stays quiet; new u2 not yet evicted");
+
+    // Turn 5 (cooldown 3): allowed again — u2 (now age 1) is evicted.
+    h.tick(1000);
+    const r5 = await h.process([m0, protectedBulk, u1, txt("user", "next", 3), txt("user", "t3", 4), u2, txt("user", "t5", 6)]);
+    assert.equal(r5.rebaseTriggered, true, "cooldown expired, ceiling fires again");
+    assert.equal(r5.rebaseReason, "local-context-ceiling");
+
+    // The protected bulk is still intact through all rebases.
+    assert.equal((r5.request.messages[1].parts[0] as { content: string }).content.startsWith("/src/a.ts\napproval required"), true, "protected bulk never evicted");
+  } finally {
+    h.cleanup();
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Cloud context-cliff end-to-end (deep sweep + thinking drop)
+// ---------------------------------------------------------------------------
+
+test("cloud context-cliff end-to-end: one pre-cliff sweep drops Anthropic thinking after the evicted index", async () => {
+  // Shrink haiku-5-5's cliff via a pricing override so the e2e path is fast and
+  // deterministic (the real 100k cliff exercises the exact same code).
+  const h = makeHarness({
+    profile: "short-ttl-cloud",
+    rebase: { minReclaimTokens: 0, imageMaxAgeTurns: 2, toolArgMaxAgeTurns: 3, obsMaxAgeTurns: 5, cliffHeadroomTokens: 500 },
+    pricingOverrides: { "claude-haiku-5-5": { longContextTokens: 3000, longContextMult: 5 } },
+  });
+  try {
+    const m0 = txt("user", "read the logs", 0);
+    // Living (non-evictable) user text ~2.9k tokens.
+    const living = txt("user", "living context line that stays put ".repeat(300), 1);
+    // Two small dead observations (~95 tok each) — the only reclaimable weight.
+    const o2 = toolResult(2, "c_2", "PASS suite_case_42_assertion\n".repeat(12), "bash");
+    const o3 = toolResult(3, "c_3", "PASS suite_case_42_assertion\n".repeat(12), "bash");
+    const th = thinking(4, "sig-x");
+
+    const anthropic: Partial<CanonicalRequest> = { provider: "anthropic", model: "claude-haiku-5-5", upstreamHost: "api.anthropic.com" };
+    await h.process([m0, living, o2, o3, th], anthropic); // turn 1
+    h.tick(1000);
+
+    const r2 = await h.process([m0, living, o2, o3, th, txt("user", "more", 5)], anthropic);
+    assert.equal(r2.rebaseTriggered, true, "pre-cliff sweep must trigger");
+    assert.equal(r2.rebaseReason, "context-cliff");
+    assert.ok(r2.evictionCounts.agedObservations >= 1, "dead observations aged by the deep sweep");
+
+    // Thinking at index 4 (> first evicted index 2) is dropped on encode.
+    assert.equal(r2.request.messages[4].parts[0].kind, "thinking");
+    assert.equal((r2.request.messages[4].parts[0] as { dropped?: boolean }).dropped, true, "thinking after the evicted index dropped");
+  } finally {
+    h.cleanup();
+  }
+});
+
 test("gemini-generate thinking parts are never dropped on a Phase B rebase", async () => {
   const h = makeHarness();
   try {

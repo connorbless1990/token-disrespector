@@ -686,6 +686,141 @@ test("local-compute stats rows record $0 dollar accounting", async () => {
   }
 });
 
+test("estimateProviderPricing: unified rate card for Fable 5.2 + overrides", () => {
+  const fable = estimateProviderPricing("anthropic", "claude-fable-5-2");
+  assert.equal(fable.pricePerToken, 8 / 1e6);
+  assert.equal(fable.cacheReadRatio, 0.025);
+  assert.equal(fable.cacheWriteRatio, 1.25);
+  assert.equal(fable.longContextTokens, undefined);
+
+  const overridden = estimateProviderPricing("anthropic", "claude-fable-5-2", {
+    "claude-fable-5-2": { pricePerToken: 1e-6, longContextTokens: 1234, longContextMult: 3 },
+  });
+  assert.equal(overridden.pricePerToken, 1e-6);
+  assert.equal(overridden.longContextTokens, 1234);
+  assert.equal(overridden.longContextMult, 3);
+
+  const haiku = estimateProviderPricing("anthropic", "claude-haiku-5-5");
+  assert.equal(haiku.longContextTokens, 100_000);
+  assert.equal(haiku.longContextMult, 5);
+});
+
+test("long-context multiplier billing: raw counterfactual captures the 2x cliff honestly", async () => {
+  const home = mkdtempSync(join(tmpdir(), "tds-mult-"));
+  const upstream = createServer((req, res) => {
+    req.on("data", () => {});
+    req.on("end", () => {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({
+        id: "chatcmpl-1",
+        object: "chat.completion",
+        model: "cliff-model",
+        choices: [{ index: 0, message: { role: "assistant", content: "ok" }, finish_reason: "stop" }],
+        usage: { prompt_tokens: 800, completion_tokens: 10, total_tokens: 810, prompt_tokens_details: { cached_tokens: 0 } },
+      }));
+    });
+  });
+  const upstreamPort = await new Promise<number>((resolve) => upstream.listen(0, "127.0.0.1", () => resolve((upstream.address() as { port: number }).port)));
+
+  const cfg = resolveEngineConfig({
+    ccr: { enabled: true, dir: join(home, "cache") },
+    profile: "short-ttl-cloud",
+    pricingOverrides: { "cliff-model": { pricePerToken: 1e-6, cacheReadRatio: 0.5, cacheWriteRatio: 1.0, longContextTokens: 1000, longContextMult: 2 } },
+  }, {} as NodeJS.ProcessEnv);
+  const engine = new Engine(cfg, { ccr: new CcrStore({ dir: join(home, "cache") }) });
+  const stats = new StatsWriter(join(home, "stats"), home);
+  const proxy = await startProxy({ port: 0, env: {}, upstreamBase: `http://127.0.0.1:${upstreamPort}`, engine, stats });
+  try {
+    const body = JSON.stringify({ model: "cliff-model", messages: [systemMsg, smallUser, bigJson] });
+    await (await client(proxy.port, "/chat/completions", { body })).text();
+
+    const row = await waitFor(async () => {
+      const files = await readdir(join(home, "stats")).catch(() => [] as string[]);
+      for (const f of files) {
+        const lines = (await readFile(join(home, "stats", f), "utf8").catch(() => "")).split("\n").filter(Boolean);
+        for (const l of lines) {
+          try {
+            const s = JSON.parse(l) as Record<string, unknown>;
+            if (s.model === "cliff-model") return s;
+          } catch { /* skip */ }
+        }
+      }
+      return null;
+    });
+
+    const p = 1e-6;
+    const tokensSaved = row.tokensSaved as number;
+    // Billed at actualMult = 1 (input 800 ≤ cliff 1000).
+    assert.ok(Math.abs((row.estimatedCostBilledUsd as number) - 800 * p) < 1e-9, `billed ${row.estimatedCostBilledUsd} ≈ 800e-6`);
+    // Raw counterfactual: 800 + saved tokens, then 2x above the cliff.
+    assert.ok(Math.abs((row.estimatedCostRawUsd as number) - (800 + tokensSaved) * p * 2) < 1e-9, `raw ${row.estimatedCostRawUsd} ≈ (800 + ${tokensSaved}) * 1e-6 * 2`);
+  } finally {
+    await proxy.close();
+    await new Promise<void>((r) => upstream.close(() => r()));
+    await rm(home, { recursive: true, force: true }).catch(() => {});
+  }
+});
+
+test("context-cliff rebase is a warm bust: penalty recorded and stats.rebases.cliff counted", async () => {
+  const home = mkdtempSync(join(tmpdir(), "tds-cliff-bust-"));
+  const upstream = createServer((req, res) => {
+    req.on("data", () => {});
+    req.on("end", () => {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({
+        id: "chatcmpl-1",
+        object: "chat.completion",
+        model: "cliff-model",
+        choices: [{ index: 0, message: { role: "assistant", content: "ok" }, finish_reason: "stop" }],
+        usage: { prompt_tokens: 2600, completion_tokens: 10, total_tokens: 2610, prompt_tokens_details: { cached_tokens: 1300 } },
+      }));
+    });
+  });
+  const upstreamPort = await new Promise<number>((resolve) => upstream.listen(0, "127.0.0.1", () => resolve((upstream.address() as { port: number }).port)));
+
+  const cfg = resolveEngineConfig({
+    ccr: { enabled: true, dir: join(home, "cache") },
+    profile: "short-ttl-cloud",
+    rebase: { minReclaimTokens: 0, imageMaxAgeTurns: 2, toolArgMaxAgeTurns: 3, obsMaxAgeTurns: 5, cliffHeadroomTokens: 500 },
+    pricingOverrides: { "cliff-model": { pricePerToken: 1e-6, cacheReadRatio: 0.5, cacheWriteRatio: 1.25, longContextTokens: 2500, longContextMult: 2 } },
+  }, {} as NodeJS.ProcessEnv);
+  const engine = new Engine(cfg, { ccr: new CcrStore({ dir: join(home, "cache") }) });
+  const stats = new StatsWriter(join(home, "stats"), home);
+  const proxy = await startProxy({ port: 0, env: {}, upstreamBase: `http://127.0.0.1:${upstreamPort}`, engine, stats });
+  try {
+    const living = { role: "user", content: "living context line that stays put ".repeat(300) };
+    const dead = (id: string) => ({ role: "tool", tool_call_id: id, content: "PASS suite_case_42_assertion\n".repeat(12) });
+    const turn1 = { model: "cliff-model", messages: [{ role: "user", content: "read the logs" }, living, dead("c_1"), dead("c_2")] };
+    const turn2 = { model: "cliff-model", messages: [...turn1.messages, { role: "user", content: "more" }] };
+
+    await (await client(proxy.port, "/chat/completions", { body: JSON.stringify(turn1) })).text();
+    await (await client(proxy.port, "/chat/completions", { body: JSON.stringify(turn2) })).text();
+
+    const rebaseRow = await waitFor(async () => {
+      const files = await readdir(join(home, "stats")).catch(() => [] as string[]);
+      for (const f of files) {
+        const lines = (await readFile(join(home, "stats", f), "utf8").catch(() => "")).split("\n").filter(Boolean);
+        for (const l of lines) {
+          try {
+            const r = JSON.parse(l) as Record<string, unknown>;
+            if (r.rebaseTriggered === true) return r;
+          } catch { /* skip */ }
+        }
+      }
+      return null;
+    });
+    assert.equal(rebaseRow.rebaseReason, "context-cliff");
+    assert.ok((rebaseRow.cacheBustPenaltyUsd as number) > 0, "context-cliff is billed as a warm bust");
+
+    const s = await stats.summary(0);
+    assert.equal(s.rebases.cliff, 1, "stats.rebases.cliff counts the context-cliff rebase");
+  } finally {
+    await proxy.close();
+    await new Promise<void>((r) => upstream.close(() => r()));
+    await rm(home, { recursive: true, force: true }).catch(() => {});
+  }
+});
+
 test("cache-aware dollar accounting: warm turn bills cacheReadTokens at c, not flat $3/M", async () => {
   const home = mkdtempSync(join(tmpdir(), "tds-cache-dollars-"));
   const upstream = createServer((req, res) => {

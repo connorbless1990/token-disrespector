@@ -60,6 +60,10 @@ export interface SessionEpochState {
   everMutated: boolean;
   /** Turn number (1-indexed) of the last eq2-warm rebase; -Infinity = never. */
   lastWarmRebaseTurn: number;
+  /** Turn number (1-indexed) of the last local-context-ceiling rebase; -Infinity = never. */
+  lastCeilingRebaseTurn: number;
+  /** Turn number (1-indexed) of the last context-cliff rebase; -Infinity = never. */
+  lastCliffRebaseTurn: number;
 }
 
 export interface LifecycleOutput {
@@ -118,6 +122,20 @@ export function partTokens(part: CanonicalPart): number {
     default:
       return 0;
   }
+}
+
+/** Estimated token cost of the declared tool definitions (0 when empty). */
+export function estimateToolsTokens(tools: readonly ToolDefinition[]): number {
+  if (tools.length === 0) return 0;
+  let total = 0;
+  for (const t of tools) {
+    try {
+      total += estimateTokens(JSON.stringify(t.rawWire));
+    } catch {
+      /* non-serializable rawWire — skip */
+    }
+  }
+  return total;
 }
 
 /** Normalized file path from a tool-call arguments object, if any. */
@@ -287,6 +305,8 @@ export class LifecycleEngine {
       lastReminderByKey: new Map(),
       everMutated: false,
       lastWarmRebaseTurn: -Infinity,
+      lastCeilingRebaseTurn: -Infinity,
+      lastCliffRebaseTurn: -Infinity,
     };
     this.sessions.set(sessionKey, s);
     while (this.sessions.size > SESSION_LRU_CAPACITY) {
@@ -322,11 +342,40 @@ export class LifecycleEngine {
     const frozenLen = session.frozenMessages.length;
     const matchedFrozenLen = Math.min(k, frozenLen);
 
+    // Active context (frozen prefix + system + live tail) drives the ceiling,
+    // cliff, and deep-sweep decisions.
+    const activeTokensBefore = this.activeContextTokens(request, session, matchedFrozenLen);
+
+    // Projected input = active context + system/tools/observed tokenizer overhead.
+    const toolsTokens = estimateToolsTokens(request.tools);
+    const observedOverhead = cacheModel.getOverheadTokens(request.provider, request.model);
+    const overheadTokens = Math.max(toolsTokens, observedOverhead);
+    const projectedInputTokens = activeTokensBefore + overheadTokens;
+
+    // Deep-sweep floor: when a ceiling/cliff is near, Pass 2 keeps reclaiming
+    // down to this floor (0 normally = Pass 1 only, no behavior change).
+    let deepSweepFloorTokens: number | undefined;
+    if (profile === "local-compute") {
+      if (activeTokensBefore >= config.local.maxActiveTokens) {
+        deepSweepFloorTokens = Math.round(config.local.maxActiveTokens * config.local.hysteresisRatio);
+      }
+    } else {
+      const pricing = cacheModel.getPricing(request.provider, request.model);
+      if (
+        pricing.longContextTokens !== undefined &&
+        pricing.longContextTokens > config.rebase.cliffHeadroomTokens &&
+        projectedInputTokens >= pricing.longContextTokens - config.rebase.cliffHeadroomTokens
+      ) {
+        const cliffGuard = pricing.longContextTokens - config.rebase.cliffHeadroomTokens;
+        deepSweepFloorTokens = Math.max(0, Math.round(cliffGuard * config.rebase.cliffHysteresisRatio) - overheadTokens);
+      }
+    }
+
     // 1. Index newly-arriving messages so Class 2/5 can see this turn's reads.
     this.indexNewMessages(request, session, matchedFrozenLen, turn);
 
     // 2. Plan the atomic 5-class rebase over the frozen prefix.
-    const plan = this.planEvictions(request, session, matchedFrozenLen, turn, toolsByName, profile);
+    const plan = this.planEvictions(request, session, matchedFrozenLen, turn, toolsByName, profile, activeTokensBefore, deepSweepFloorTokens);
 
     const rebasePlan: RebasePlan = {
       profile,
@@ -343,6 +392,12 @@ export class LifecycleEngine {
       minReclaimTokens: config.rebase.minReclaimTokens,
       evictionCounts: plan.evictionCounts,
       turnsSinceLastWarmRebase: turn - session.lastWarmRebaseTurn,
+      projectedInputTokens,
+      cliffHeadroomTokens: config.rebase.cliffHeadroomTokens,
+      turnsSinceLastCliffRebase: turn - session.lastCliffRebaseTurn,
+      cliffCooldownTurns: config.rebase.cliffCooldownTurns,
+      turnsSinceLastCeilingRebase: turn - session.lastCeilingRebaseTurn,
+      localCeilingCooldownTurns: config.local.ceilingCooldownTurns,
     };
     const decision = cacheModel.decideRebase(rebasePlan);
 
@@ -364,6 +419,11 @@ export class LifecycleEngine {
         this.rebases++;
         if (decision.reason === "eq2-warm") {
           session.lastWarmRebaseTurn = turn;
+        } else if (decision.reason === "context-cliff") {
+          session.lastCliffRebaseTurn = turn;
+          session.lastWarmRebaseTurn = turn;
+        } else if (decision.reason === "local-context-ceiling") {
+          session.lastCeilingRebaseTurn = turn;
         }
         firstEvictedMsgIdx = res.firstEvictedMsgIdx;
       }
@@ -554,11 +614,12 @@ export class LifecycleEngine {
     matchedLen: number,
     turn: number,
     toolsByName: Map<string, ToolDefinition>,
-    profile: CacheProfile
+    profile: CacheProfile,
+    activeTokensBefore: number,
+    deepSweepFloorTokens: number | undefined
   ): { reclaimableTokens: number; activeTokensBefore: number; evictionCounts: EvictionCounts; candidates: Candidate[] } {
     const candidates: Candidate[] = [];
     const counts = emptyCounts();
-    const activeTokensBefore = this.activeContextTokens(request, session, matchedLen);
 
     // I6: with CCR disabled there is nowhere to store evicted originals, so
     // Phase B eviction is fully disabled (Phase A lossy compression is gated
@@ -577,10 +638,15 @@ export class LifecycleEngine {
     const toolCallById = new Map<string, { name: string; args: Record<string, unknown> | undefined }>();
     for (const msg of request.messages) for (const p of msg.parts) if (p.kind === "tool_call") toolCallById.set(p.id, { name: p.name, args: p.argumentsObj });
 
+    // Keys already queued (top-level part or a specific attachment) — Pass 2
+    // must not double-queue a part Pass 1 already handled.
+    const queued = new Set<string>();
+
     // I3: a candidate must strictly shrink the outbound (after < before).
     const push = (c: Candidate): void => {
       if (c.after >= c.before) return;
       candidates.push(c);
+      queued.add(candidateKey(c));
     };
 
     for (let i = 0; i < matchedLen; i++) {
@@ -597,6 +663,7 @@ export class LifecycleEngine {
           push({
             classId: 1,
             messageIndex: i,
+            partIndex: pi,
             before,
             after,
             apply: async (frozen) => {
@@ -618,6 +685,8 @@ export class LifecycleEngine {
               push({
                 classId: 1,
                 messageIndex: i,
+                partIndex: pi,
+                attachmentIndex: ai,
                 before,
                 after,
                 apply: async (frozen) => {
@@ -648,6 +717,7 @@ export class LifecycleEngine {
               push({
                 classId: 2,
                 messageIndex: i,
+                partIndex: pi,
                 before,
                 after,
                 apply: async (frozen) => {
@@ -669,6 +739,7 @@ export class LifecycleEngine {
             push({
               classId: 4,
               messageIndex: i,
+              partIndex: pi,
               before,
               after,
               apply: async (frozen) => {
@@ -693,6 +764,7 @@ export class LifecycleEngine {
               push({
                 classId: 3,
                 messageIndex: i,
+                partIndex: pi,
                 before,
                 after,
                 apply: async (frozen) => {
@@ -728,6 +800,7 @@ export class LifecycleEngine {
               push({
                 classId: 5,
                 messageIndex: i,
+                partIndex: pi,
                 before,
                 after,
                 apply: async (frozen) => {
@@ -746,6 +819,166 @@ export class LifecycleEngine {
         }
       }
     }
+
+    // Pass 2 — deep sweep (only when a ceiling/cliff floor is set). Reclaims
+    // down to the floor even when the normal age gates would wait, but skips
+    // protected/referenced content and anything Pass 1 already queued.
+    if (deepSweepFloorTokens !== undefined) {
+      let reclaimedSoFar = candidates.reduce((s, c) => s + Math.max(0, c.before - c.after), 0);
+      outer: if (activeTokensBefore - reclaimedSoFar > deepSweepFloorTokens) {
+        for (let i = 0; i < matchedLen; i++) {
+          const msg = session.frozenMessages[i];
+          if (msg.role === "system" || msg.role === "developer") continue; // I1
+          const bornTurn = session.messageBornTurn[i] ?? turn;
+          const age = turn - bornTurn;
+          if (age < 1) continue;
+          for (let pi = 0; pi < msg.parts.length; pi++) {
+            if (activeTokensBefore - reclaimedSoFar <= deepSweepFloorTokens) break outer;
+            const part = msg.parts[pi];
+            const key = `m:${i}:p:${pi}`;
+            if (part.kind === "image") {
+              if (!queued.has(key)) {
+                const before = partTokens(part);
+                const after = estimateTokens(stubImg(PH, part.mimeType, imageDims(part), bornTurn));
+                if (after < before) {
+                  candidates.push({
+                    classId: 1,
+                    messageIndex: i,
+                    partIndex: pi,
+                    before,
+                    after,
+                    apply: async (frozen) => {
+                      const hash12 = await this.storeImage(part, bornTurn);
+                      if (!hash12) return false;
+                      frozen[i].parts[pi] = { kind: "text", text: stubImg(hash12, part.mimeType, imageDims(part), bornTurn) };
+                      return true;
+                    },
+                  });
+                  queued.add(key);
+                  reclaimedSoFar += Math.max(0, before - after);
+                }
+              }
+            } else if (part.kind === "tool_result") {
+              const atts = part.attachments ?? [];
+              for (let ai = atts.length - 1; ai >= 0; ai--) {
+                if (activeTokensBefore - reclaimedSoFar <= deepSweepFloorTokens) break outer;
+                const att = atts[ai];
+                if (att.kind === "image") {
+                  const aKey = `${key}:a:${ai}`;
+                  if (!queued.has(aKey)) {
+                    const before = partTokens(att);
+                    const after = estimateTokens(stubImg(PH, att.mimeType, imageDims(att), bornTurn));
+                    if (after < before) {
+                      candidates.push({
+                        classId: 1,
+                        messageIndex: i,
+                        partIndex: pi,
+                        attachmentIndex: ai,
+                        before,
+                        after,
+                        apply: async (frozen) => {
+                          const tp = frozen[i].parts[pi] as ToolResultPart;
+                          const img = (tp.attachments ?? [])[ai] as ImagePart | undefined;
+                          if (!img) return false;
+                          const hash12 = await this.storeImage(img, bornTurn);
+                          if (!hash12) return false;
+                          const stub = stubImg(hash12, img.mimeType, imageDims(img), bornTurn);
+                          tp.content = tp.content ? `${tp.content}\n${stub}` : stub;
+                          tp.attachments = (tp.attachments ?? []).filter((_, idx) => idx !== ai);
+                          return true;
+                        },
+                      });
+                      queued.add(aKey);
+                      reclaimedSoFar += Math.max(0, before - after);
+                    }
+                  }
+                }
+              }
+              // Class 4 observation (deep sweep uses age >= 1, not the normal gate).
+              const filePath = this.toolResultFilePath(part, toolCallById) ?? detectAnyWrapper(part.content)?.filePath;
+              if (
+                !queued.has(key) &&
+                estimateTokens(part.content) > 80 &&
+                !part.content.startsWith("[tds:superseded") &&
+                !part.content.includes("[tds:aged") &&
+                !this.isProtectedText(part.content) &&
+                !this.fileReferenced(filePath, latestUserText)
+              ) {
+                const before = estimateTokens(part.content);
+                const digest = this.observationDigest(part);
+                const after = estimateTokens(`${digest}\n${stubAged(PH, before, estimateTokens(digest), bornTurn)}`);
+                if (after < before) {
+                  candidates.push({
+                    classId: 4,
+                    messageIndex: i,
+                    partIndex: pi,
+                    before,
+                    after,
+                    apply: async (frozen) => {
+                      const tp = frozen[i].parts[pi] as ToolResultPart;
+                      const hash12 = await this.options.ccr.store(tp.content, { kind: "text", toolName: tp.toolName, filePath, turnBorn: bornTurn });
+                      if (!hash12) return false;
+                      const d = this.observationDigest(tp);
+                      const afterT = estimateTokens(d);
+                      tp.content = `${d}\n${stubAged(hash12, before, afterT, bornTurn)}`;
+                      return true;
+                    },
+                  });
+                  queued.add(key);
+                  reclaimedSoFar += Math.max(0, before - after);
+                }
+              }
+            } else if (part.kind === "tool_call") {
+              if (!queued.has(key) && part.folded !== true && estimateTokens(part.argumentsRaw) > 100 && this.isFoldable(part)) {
+                const toolDef = toolsByName.get(part.name);
+                const foldedRaw = foldToolCallArgs(part, toolDef, PH);
+                if (foldedRaw !== null && foldedRaw.length < part.argumentsRaw.length) {
+                  const before = estimateTokens(part.argumentsRaw);
+                  const after = estimateTokens(foldedRaw);
+                  if (after < before) {
+                    candidates.push({
+                      classId: 3,
+                      messageIndex: i,
+                      partIndex: pi,
+                      before,
+                      after,
+                      apply: async (frozen) => {
+                        const tp = frozen[i].parts[pi] as ToolCallPart;
+                        const hash12 = await this.options.ccr.store(tp.argumentsRaw, { kind: "tool_args", toolName: tp.name, turnBorn: bornTurn });
+                        if (!hash12) return false;
+                        const folded = foldToolCallArgs(tp, toolsByName.get(tp.name), hash12);
+                        if (!folded || folded.length >= tp.argumentsRaw.length) return false;
+                        let obj: Record<string, unknown> | undefined;
+                        try {
+                          const parsed = JSON.parse(folded);
+                          if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) obj = parsed as Record<string, unknown>;
+                        } catch { /* not JSON */ }
+                        tp.argumentsObj = obj;
+                        tp.argumentsRaw = folded; // reflect reclaimed tokens in accounting (I3)
+                        tp.folded = true;
+                        return true;
+                      },
+                    });
+                    queued.add(key);
+                    reclaimedSoFar += Math.max(0, before - after);
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+
+    // Sort for attachment-index safety: attachment removal must run in
+    // descending `attachmentIndex` order so it never shifts the indices of
+    // other attachments queued across Pass 1 + Pass 2.
+    candidates.sort(
+      (a, b) =>
+        a.messageIndex - b.messageIndex ||
+        a.partIndex - b.partIndex ||
+        (b.attachmentIndex ?? -1) - (a.attachmentIndex ?? -1)
+    );
 
     // Count only the candidates that survived the I3 gate.
     for (const c of candidates) {
@@ -877,9 +1110,19 @@ export class LifecycleEngine {
 interface Candidate {
   classId: 1 | 2 | 3 | 4 | 5;
   messageIndex: number;
+  partIndex: number;
+  /** Present for tool_result image attachments (Class 1). */
+  attachmentIndex?: number;
   before: number;
   after: number;
   apply: (frozen: CanonicalMessage[]) => Promise<boolean>;
+}
+
+/** Stable queued-key for a candidate (top-level part or a specific attachment). */
+function candidateKey(c: Candidate): string {
+  return c.attachmentIndex !== undefined
+    ? `m:${c.messageIndex}:p:${c.partIndex}:a:${c.attachmentIndex}`
+    : `m:${c.messageIndex}:p:${c.partIndex}`;
 }
 
 function imageDims(img: ImagePart): string {

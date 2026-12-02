@@ -26,6 +26,10 @@ export interface ProxyFlags {
   maxTokens?: number;
   /** local-compute context ceiling. */
   localMaxTokens?: number;
+  /** local-compute ceiling deep-sweep hysteresis ratio. */
+  localHysteresis?: number;
+  /** local-compute ceiling rebase cooldown (turns). */
+  localCeilingCooldown?: number;
   /** opt-in deferred tool registry (v2.1). */
   deferTools?: boolean;
   /** comma-separated hot-tool allowlist (v2.1). */
@@ -47,8 +51,17 @@ export async function runProxy(flags: ProxyFlags = {}): Promise<void> {
   if (flags.budget !== undefined) config.budget = { enabled: true, tokenBudget: flags.budget };
   config.profile = resolveProfile(flags);
   const localMax = flags.localMaxTokens ?? flags.maxTokens ?? (process.env.TDS_LOCAL_MAX_TOKENS ? Number(process.env.TDS_LOCAL_MAX_TOKENS) : undefined);
+  // Only set the fields the caller actually passed — idleRebaseSec /
+  // hysteresisRatio / ceilingCooldownTurns must keep resolving from env or
+  // defaults when just `--local-max-tokens` is given.
   if (localMax !== undefined && Number.isFinite(localMax) && localMax > 0) {
-    config.local = { maxActiveTokens: localMax, idleRebaseSec: Number(process.env.TDS_LOCAL_IDLE_REBASE_SEC ?? 60) };
+    config.local = { ...config.local, maxActiveTokens: localMax };
+  }
+  if (flags.localHysteresis !== undefined && Number.isFinite(flags.localHysteresis)) {
+    config.local = { ...config.local, hysteresisRatio: flags.localHysteresis };
+  }
+  if (flags.localCeilingCooldown !== undefined && Number.isFinite(flags.localCeilingCooldown)) {
+    config.local = { ...config.local, ceilingCooldownTurns: flags.localCeilingCooldown };
   }
 
   const running = await startProxy({
@@ -68,7 +81,7 @@ export async function runProxy(flags: ProxyFlags = {}): Promise<void> {
       `  upstream:   ${running.upstreamBase}`,
       `  profile:    ${engine.config.profile}`,
       `  ccr:        ${engine.config.ccr.enabled ? `on (${engine.config.ccr.dir})` : "off (lossy compression disabled)"}`,
-      `  local ctx:  ${engine.config.local.maxActiveTokens} tok ceiling`,
+      `  local ctx:  ${engine.config.local.maxActiveTokens} tok ceiling (floor ${Math.round(engine.config.local.maxActiveTokens * engine.config.local.hysteresisRatio)}, cooldown ${engine.config.local.ceilingCooldownTurns}t)`,
       `  defer-tools: ${running.deferTools ? "on" : "off"}`,
       `  health:     http://127.0.0.1:${running.port}/health`,
       `  stats:      ${running.stats.dir}`,
@@ -122,7 +135,7 @@ export async function runStats(flags: StatsFlags = {}): Promise<number> {
     console.log("");
     console.log("context & latency:");
     console.log(`  peak context ${s.peakActiveContextTokens} tok · median TTFT ${s.medianTtftMs === null ? "n/a" : `${s.medianTtftMs} ms`}`);
-    console.log(`  rebases ${s.rebases.total} (cold ${s.rebases.cold} / warm ${s.rebases.warm} / ceiling ${s.rebases.ceiling} / other ${s.rebases.other})`);
+    console.log(`  rebases ${s.rebases.total} (cold ${s.rebases.cold} / warm ${s.rebases.warm} / cliff ${s.rebases.cliff} / ceiling ${s.rebases.ceiling} / other ${s.rebases.other})`);
     if (modelEntries.length > 0) {
       console.log("");
       console.log("by model:");

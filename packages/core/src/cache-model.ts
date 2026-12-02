@@ -5,13 +5,17 @@
  * `CacheModel` maintains per-`(provider, model)` telemetry state, ingests real
  * `UsageTelemetry` from the zero-buffering SSE tee, brackets the provider's
  * cache TTL from observed hits vs. misses, auto-promotes proven-persistent
- * models, and gates every atomic rebase through Equation 2 (warm) or a
- * profile-specific cold/ceiling trigger.
+ * models, and gates every atomic rebase through Equation 2 (warm), a
+ * profile-specific cold/ceiling trigger, or a long-context cliff backstop.
+ *
+ * Per-model `(c, w)` prices and any long-context cliff come from the unified
+ * live-verified pricing table (`pricing.ts`), never from stale priors.
  */
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { defaultHome } from "./config.ts";
 import { isLocalHost } from "./host.ts";
+import { resolveModelPricing, type ModelPricing, type PricingOverrides } from "./pricing.ts";
 import type {
   CacheProfile,
   EvictionCounts,
@@ -36,12 +40,18 @@ export interface ModelCacheState {
   effectiveCacheRatio: number;
   /** Provider cache-write price / uncached-input price (w). 1.25 Anthropic, 1.0 implicit caches. */
   cacheWriteRatio: number;
+  /** Long-context price-cliff threshold (tokens), when the model has one. */
+  longContextTokens?: number;
+  /** Billing multiplier above `longContextTokens` (e.g. 2x or 5x). */
+  longContextMult?: number;
   /** Count of confirmed hits after > 600s idle (used for auto-promotion). */
   longIdleHitCount: number;
   /** Number of observations ingested. */
   observations: number;
   /** EMA (alpha = 0.2) TTFT (ms) for local-compute observability. */
   emaTtftMs: number;
+  /** EMA (alpha = 0.3) of the unbilled system+tools+tokenizer overhead (tokens). */
+  emaOverheadTokens: number;
 }
 
 /** Per-turn context the engine supplies alongside a usage observation. */
@@ -73,6 +83,18 @@ export interface RebasePlan {
   readonly evictionCounts: EvictionCounts;
   /** Turns since the last eq2-warm rebase (Infinity when never / unknown). */
   readonly turnsSinceLastWarmRebase?: number;
+  /** Projected input tokens (active context + tools/overhead) for cliff checks. */
+  readonly projectedInputTokens?: number;
+  /** Headroom (tokens) kept below a model's long-context cliff. */
+  readonly cliffHeadroomTokens?: number;
+  /** Turns since the last context-cliff rebase (Infinity when never / unknown). */
+  readonly turnsSinceLastCliffRebase?: number;
+  /** Cooldown (turns) between context-cliff rebases. */
+  readonly cliffCooldownTurns?: number;
+  /** Turns since the last local-context-ceiling rebase (Infinity when never / unknown). */
+  readonly turnsSinceLastCeilingRebase?: number;
+  /** Cooldown (turns) between local-context-ceiling rebases. */
+  readonly localCeilingCooldownTurns?: number;
 }
 
 export type ConfiguredProfile = CacheProfile | "auto";
@@ -98,22 +120,14 @@ export const WARM_REBASE_COOLDOWN_TURNS = 6;
  */
 export const WARM_REBASE_COOLDOWN_TURNS_WRITE_SURCHARGE = 12;
 
-/** (c, w) priors by provider family (implicit prefix caches: w = 1.0). */
-function priors(provider: ProviderKind, model: string): { c: number; w: number } {
-  switch (provider) {
-    case "gemini":
-      return { c: 0.05, w: 1.0 };
-    case "anthropic":
-      return { c: 0.1, w: 1.25 };
-    case "deepseek":
-      return { c: model.toLowerCase().includes("flash") ? 0.02 : 0.033, w: 1.0 };
-    case "kimi":
-    case "glm":
-      return { c: 0.1, w: 1.0 };
-    default:
-      return { c: 0.1, w: 1.0 };
-  }
-}
+/** Default cooldown (turns) between two local-context-ceiling rebases. */
+export const LOCAL_CEILING_COOLDOWN_TURNS = 3;
+
+/** Default cooldown (turns) between two context-cliff backstop rebases. */
+export const CLIFF_REBASE_COOLDOWN_TURNS = 3;
+
+/** Default headroom (tokens) kept below a model's long-context cliff. */
+export const DEFAULT_CLIFF_HEADROOM_TOKENS = 20_000;
 
 function detectProfile(provider: ProviderKind, upstreamHost: string): CacheProfile {
   if (isLocalHost(upstreamHost)) return "local-compute";
@@ -138,9 +152,11 @@ const emptyCounts: EvictionCounts = {
 export class CacheModel {
   private readonly states = new Map<string, ModelCacheState>();
   private readonly configured: ConfiguredProfile;
+  private readonly pricingOverrides: PricingOverrides;
 
-  constructor(configured: ConfiguredProfile = "auto") {
+  constructor(configured: ConfiguredProfile = "auto", pricingOverrides: PricingOverrides = {}) {
     this.configured = configured;
+    this.pricingOverrides = pricingOverrides;
   }
 
   get configuredProfile(): ConfiguredProfile {
@@ -155,7 +171,7 @@ export class CacheModel {
   private getState(key: string, provider: ProviderKind, model: string): ModelCacheState {
     let state = this.states.get(key);
     if (!state) {
-      const p = priors(provider, model);
+      const pricing = resolveModelPricing(provider, model, this.pricingOverrides);
       state = {
         key,
         profile: detectProfile(provider, ""),
@@ -163,11 +179,14 @@ export class CacheModel {
         minMissIdleSec: Infinity,
         learnedTtlSec: SHORT_TTL_DEFAULT,
         emaCacheHitRate: 0,
-        effectiveCacheRatio: p.c,
-        cacheWriteRatio: p.w,
+        effectiveCacheRatio: pricing.cacheReadRatio,
+        cacheWriteRatio: pricing.cacheWriteRatio,
+        longContextTokens: pricing.longContextTokens,
+        longContextMult: pricing.longContextMult,
         longIdleHitCount: 0,
         observations: 0,
         emaTtftMs: 0,
+        emaOverheadTokens: 0,
       };
       this.states.set(key, state);
     }
@@ -201,11 +220,28 @@ export class CacheModel {
     return base;
   }
 
+  /** Live per-model pricing (table + overrides), without touching state. */
+  getPricing(provider: ProviderKind, model: string): ModelPricing {
+    return resolveModelPricing(provider, model, this.pricingOverrides);
+  }
+
+  /** Closed-loop overhead estimate (rounded) learned from real usage. */
+  getOverheadTokens(provider: ProviderKind, model: string): number {
+    const state = this.getState(`${provider}:${model}`, provider, model);
+    return Math.round(state.emaOverheadTokens);
+  }
+
   /** Ingest one closed-loop usage observation (I12). */
   observe(usage: UsageTelemetry, turnMeta: TurnMeta): void {
     const key = `${usage.provider}:${usage.model}`;
     const state = this.getState(key, usage.provider, usage.model);
     state.emaTtftMs = state.observations === 0 ? usage.ttftMs : 0.2 * usage.ttftMs + 0.8 * state.emaTtftMs;
+    // Closed-loop overhead: real billed input minus our estimate, on EVERY turn
+    // (system + tools + tokenizer overhead is valid on turn 1 and rebased turns).
+    if (usage.inputTokens > 0 && usage.estimatedInputTokens > 0) {
+      const delta = Math.max(0, usage.inputTokens - usage.estimatedInputTokens);
+      state.emaOverheadTokens = state.emaOverheadTokens === 0 ? delta : 0.3 * delta + 0.7 * state.emaOverheadTokens;
+    }
     // Only clean warm turns (byte-identical prefix, no rebase) inform the TTL.
     if (turnMeta.rebased || !turnMeta.prefixUnchanged) return;
     state.observations++;
@@ -230,7 +266,7 @@ export class CacheModel {
     }
   }
 
-  /** Gate a rebase decision under the current profile (I11 + Eq. 2). */
+  /** Gate a rebase decision under the current profile (I11 + Eq. 2 + cliff). */
   decideRebase(plan: RebasePlan): RebaseDecision {
     const state = this.getState(`${plan.provider}:${plan.model}`, plan.provider, plan.model);
     const profile = plan.profile;
@@ -252,7 +288,8 @@ export class CacheModel {
       reason = "client-compaction";
       shouldRebase = b >= min;
     } else if (profile === "local-compute") {
-      if (plan.activeTokensBefore >= plan.maxActiveTokens) {
+      const ceilingCooldown = plan.localCeilingCooldownTurns ?? LOCAL_CEILING_COOLDOWN_TURNS;
+      if (plan.activeTokensBefore >= plan.maxActiveTokens && (plan.turnsSinceLastCeilingRebase ?? Infinity) >= ceilingCooldown) {
         reason = "local-context-ceiling";
         shouldRebase = b >= min;
       } else if (plan.localIdleRebaseSec > 0 && plan.idleSec >= plan.localIdleRebaseSec) {
@@ -269,6 +306,21 @@ export class CacheModel {
       } else if (eq2Gate(c, b, r, EQ2_SAFETY, w, sAfter) && (plan.turnsSinceLastWarmRebase ?? Infinity) >= warmCooldown) {
         reason = "eq2-warm";
         shouldRebase = b >= min;
+      } else {
+        // Long-context cliff backstop: rebase before the model's price cliff.
+        const cliff = state.longContextTokens;
+        const projected = plan.projectedInputTokens ?? plan.activeTokensBefore;
+        const headroom = plan.cliffHeadroomTokens ?? DEFAULT_CLIFF_HEADROOM_TOKENS;
+        const cliffCooldown = plan.cliffCooldownTurns ?? CLIFF_REBASE_COOLDOWN_TURNS;
+        if (
+          cliff !== undefined &&
+          cliff > headroom &&
+          projected >= cliff - headroom &&
+          (plan.turnsSinceLastCliffRebase ?? Infinity) >= cliffCooldown
+        ) {
+          reason = "context-cliff";
+          shouldRebase = b >= min;
+        }
       }
     }
 
@@ -316,11 +368,18 @@ export class CacheModel {
         state.minMissIdleSec = typeof v.minMissIdleSec === "number" ? v.minMissIdleSec : Infinity;
         state.learnedTtlSec = typeof v.learnedTtlSec === "number" ? v.learnedTtlSec : Infinity;
         if (typeof v.emaCacheHitRate === "number") state.emaCacheHitRate = v.emaCacheHitRate;
-        if (typeof v.effectiveCacheRatio === "number") state.effectiveCacheRatio = v.effectiveCacheRatio;
-        if (typeof v.cacheWriteRatio === "number") state.cacheWriteRatio = v.cacheWriteRatio;
         if (typeof v.longIdleHitCount === "number") state.longIdleHitCount = v.longIdleHitCount;
         if (typeof v.observations === "number") state.observations = v.observations;
         if (typeof v.emaTtftMs === "number") state.emaTtftMs = v.emaTtftMs;
+        if (typeof v.emaOverheadTokens === "number") state.emaOverheadTokens = v.emaOverheadTokens;
+        // Pricing and cliff metadata are NEVER restored from disk — a stale
+        // v2.1 cache-model.json must not pin old (c, w) or cliff values. Always
+        // refresh from the live-verified table.
+        const fresh = resolveModelPricing(provider, model, this.pricingOverrides);
+        state.effectiveCacheRatio = fresh.cacheReadRatio;
+        state.cacheWriteRatio = fresh.cacheWriteRatio;
+        state.longContextTokens = fresh.longContextTokens;
+        state.longContextMult = fresh.longContextMult;
       }
     } catch {
       /* no persisted model, or unreadable — start fresh */

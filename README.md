@@ -72,17 +72,17 @@ chooses its own tool calls). **Zero estimates or modeled numbers here.**
 **1. Claude Fable 5.2 — With `tds` vs. Without `tds`** (nonstop sprints, zero
 pauses > 4 min):
 
-| Metric (raw API) | Without `tds` (24 steps) | With `tds` (53 steps) |
+| Metric (raw API) | Without `tds` (24 steps) | With `tds` (51 steps) |
 |---|---:|---:|
-| Total API input tokens | 3,827,703 | 4,742,040 |
-| Avg input / step | 159,488 | **89,472 (-43.9%)** |
-| Peak prompt size | 249,055 | **157,942 (-36.6%)** |
-| Final-step prompt size | 249,055 | **74,600 (-70.0%)** |
-| Steps over 200k cliff | 9 / 24 (hit at step 16) | **0 / 53** |
-| Cache reads | 3,592,752 (93.9%) | 3,931,577 (82.9% · 46/46 warm turns = 100%) |
-| Cache writes | 234,899 | 810,353 (incl. 7 warm cleanups, 0 errors) |
-| Output tokens | 67,028 | 100,397 |
-| Decode speed (first → last chunk) | 103.0 tok/s | 95.8 tok/s |
+| Total API input tokens | 3,827,703 | 6,025,720 |
+| Avg input / step | 159,488 | **118,151 (-25.9%)** |
+| Peak prompt size | 249,055 | **227,523 (-8.6%)** |
+| Final-step prompt size | 249,055 | **60,564 (-75.7%)** |
+| Steps > 200k tokens | 9 / 24 (hit at step 16) | **4 / 51** *(Fable 5.2 is flat 1M)* |
+| Cache reads | 3,592,752 (93.9%) | **5,444,473 (90.4% · 46/46 warm turns = 100%)** |
+| Cache writes | 234,899 | **580,740 (incl. 3 warm cleanups, 0 errors)** |
+| Output tokens | 67,028 | 100,291 |
+| Decode speed (first → last chunk) | 103.0 tok/s | **103.8 tok/s** |
 
 **2. Gemini 4 Neon — With `tds` vs. Without `tds`** (nonstop sprints, zero
 pauses > 4 min):
@@ -107,19 +107,25 @@ output, so decode speed looks faster than visible text).
 What the `tds` runs above would have cost without `tds` on the exact same
 turns, priced at frontier-tier public pricing.
 
-**1. Claude — Opus & Fable** (53-step nonstop sprint; proxy removed 6.89M
-input tokens, traded +348k cache writes for 7.24M fewer cache reads; 100.4k
-output untouched):
+**1. Claude — Opus & Fable** (51-step nonstop sprint; proxy removed 7.98M
+API input tokens, traded +113k extra cache writes for 8.09M fewer cache reads;
+100.3k output untouched):
 
-| Frontier model (in / cache read / cache write / out) | Input $ (flat) | Input $ (w/ 2× >200k tier) | Total bill incl. output (flat · w/ >200k) |
-|---|---|---|---|
-| Claude Opus 4.6 ($5 / $0.50 / $6.25 / $25) | $8.48 → **$7.03 (-17.1%)** | $14.09 → **$7.03 (-50.1%)** | $10.99 → **$9.54 (-13.2%)** · $16.60 → **$9.54 (-42.5%)** |
-| Claude Opus 4.1 ($15 / $1.50 / $18.75 / $75) | $25.44 → **$21.10 (-17.1%)** | $42.27 → **$21.10 (-50.1%)** | $32.97 → **$28.63 (-13.2%)** · $49.80 → **$28.63 (-42.5%)** |
-| Claude Fable 5.2 ($8 / $0.20 / $10 / $40) | $6.86 → $8.89 (+29.6% more) | $10.75 → **$8.89 (-17.3%)** | $10.88 → $12.91 (+18.7%) · $14.77 → **$12.91 (-12.6%)** |
+| Frontier model (in / cache read / cache write / out) | Input $ (flat 1M) | Total bill incl. output |
+|---|---|---|
+| Claude Opus 4.6 ($5 / $0.50 / $6.25 / $25) | $9.70 → **$6.35 (-34.5%)** | $12.20 → **$8.86 (-27.4%)** |
+| Claude Opus 4.1 ($15 / $1.50 / $18.75 / $75) | $29.09 → **$19.06 (-34.5%)** | $36.61 → **$26.59 (-27.4%)** |
+| Claude Opus 5.5 ($4 / $0.20 / $5.00 / $20) | $5.05 → **$3.99 (-20.9%)** | $7.06 → **$6.00 (-15.0%)** |
+| Claude Fable 5.2 ($8 / $0.20 / $10.00 / $40) | $7.39 → **$6.90 (-6.7%)** | $11.40 → **$10.91 (-4.3%)** |
 
-Fable's 50× write-to-read gap ($10 write vs $0.20 read) makes nonstop warm
-rewrites cost more flat; savings come from dodging the >200k tier or riding
-free expired caches during pauses.
+Fable's 50× write-to-read gap ($10 write vs $0.20 read) previously caused
+nonstop warm rewrites to lose money flat (`v2.1` fired 7 warm cleanups);
+model-aware pricing in `v2.2` cuts that to 3 high-yield sweeps (`75%–84%` dead
+weight), turning even a nonstop flat-tier sprint net-positive (and any >5 min
+pause cleans up for free). See
+[Prefix-Cache Thrashing on Local vs. Cloud Models](docs/cache-thrashing-and-pricing.md)
+for a Q&A on why this happened, how local MLX and cloud models differ, and how
+`v2.2` fixed both.
 
 **2. Gemini — 3.1 Pro & 4 Neon** (30-step nonstop sprint; proxy removed 1.69M
 input tokens; 36.2k output untouched):

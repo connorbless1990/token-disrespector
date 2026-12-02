@@ -15,7 +15,7 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { PassThrough, Readable } from "node:stream";
 import type { ReadableStream } from "node:stream/web";
-import { Engine, resolveEngineConfig, aliasLegacyEnv, deriveSessionKey, type EngineConfig, type UsageTelemetry } from "@token-disrespector/core";
+import { Engine, resolveEngineConfig, aliasLegacyEnv, deriveSessionKey, resolveModelPricing, type EngineConfig, type PricingOverrides, type UsageTelemetry } from "@token-disrespector/core";
 import type { TurnMeta } from "@token-disrespector/core";
 import { selectRoute, type DecodeContext, type UsageTeeMeta } from "./adapters/index.ts";
 import { resolveUpstreamBase, type UpstreamEnv } from "./upstream.ts";
@@ -27,7 +27,7 @@ export const PROXY_VERSION = "2.0.1";
 /** Nominal blended input-token price used for ESTIMATED dollar accounting. */
 export const ESTIMATED_USD_PER_INPUT_TOKEN = 3e-6; // ~$3 / 1M input tokens
 
-/** Per-provider input-token pricing priors for honest dollar accounting. */
+/** Per-provider input-token pricing for honest dollar accounting. */
 export interface ProviderPricing {
   /** Uncached input price, USD/token. */
   pricePerToken: number;
@@ -35,28 +35,19 @@ export interface ProviderPricing {
   cacheReadRatio: number;
   /** Cache-write price as a fraction of uncached (`w`). */
   cacheWriteRatio: number;
+  /** Long-context price-cliff threshold (tokens), when the model has one. */
+  longContextTokens?: number;
+  /** Billing multiplier above `longContextTokens` (e.g. 2x or 5x). */
+  longContextMult?: number;
 }
 
 /**
- * Nominal provider pricing priors (USD/token) used to convert real usage
- * telemetry into dollar estimates. `cacheReadRatio`/`cacheWriteRatio` are the
- * cached-read / cache-write multipliers relative to the uncached input price.
+ * Live per-model pricing from the unified verified rate card. Returns
+ * `resolveModelPricing` directly so proxy dollar accounting and the engine's
+ * Eq. 2 gate share one source of truth.
  */
-export function estimateProviderPricing(provider: string, model: string): ProviderPricing {
-  switch (provider) {
-    case "anthropic":
-      return { pricePerToken: 3.0 / 1e6, cacheReadRatio: 0.1, cacheWriteRatio: 1.25 };
-    case "gemini": {
-      const pricePerM = /pro|neon/i.test(model) ? 2.0 : 1.25;
-      return { pricePerToken: pricePerM / 1e6, cacheReadRatio: 0.1, cacheWriteRatio: 1.0 };
-    }
-    case "deepseek":
-      return { pricePerToken: 0.28 / 1e6, cacheReadRatio: 0.1, cacheWriteRatio: 1.0 };
-    case "openai":
-      return { pricePerToken: 2.5 / 1e6, cacheReadRatio: 0.5, cacheWriteRatio: 1.0 };
-    default:
-      return { pricePerToken: 2.5 / 1e6, cacheReadRatio: 0.25, cacheWriteRatio: 1.0 };
-  }
+export function estimateProviderPricing(provider: string, model: string, overrides: PricingOverrides = {}): ProviderPricing {
+  return resolveModelPricing(provider, model, overrides);
 }
 
 export interface ProxyOptions {
@@ -339,43 +330,55 @@ export async function startProxy(options: ProxyOptions = {}): Promise<RunningPro
           row.cacheBustPenaltyUsd = 0;
           row.estNetUsdSaved = 0;
         } else {
-          const pricing = estimateProviderPricing(row.provider ?? "unknown", row.model);
+          const pricing = estimateProviderPricing(row.provider ?? "unknown", row.model, engine.config.pricingOverrides);
           const p = pricing.pricePerToken;
           const c = pricing.cacheReadRatio;
           const w = pricing.cacheWriteRatio;
 
+          // Long-context price cliff: above `longContextTokens` the provider
+          // bills a 2x/5x multiplier. `actualMult` applies to what was actually
+          // billed; `rawMult` applies to the counterfactual (no-compression)
+          // estimate. When both are 1 the math is identical to the flat model.
+          const actualMult = pricing.longContextTokens && usage.inputTokens > pricing.longContextTokens ? (pricing.longContextMult ?? 1) : 1;
+          const rawInputEst = usage.inputTokens + row.tokensSaved;
+          const rawMult = pricing.longContextTokens && rawInputEst > pricing.longContextTokens ? (pricing.longContextMult ?? 1) : 1;
+
           // Actual billed: real usage split by cache tier. Falls back to the
           // nominal uncached price only when the upstream reported no input
           // tokens at all.
-          const actualBilled = usage.inputTokens === 0
+          const baseActual = usage.inputTokens === 0
             ? row.tokensAfter * p
             : (usage.uncachedInputTokens * 1.0 + usage.cacheReadTokens * c + usage.cacheWriteTokens * w) * p;
+          const actualBilled = baseActual * actualMult;
           row.estimatedCostBilledUsd = actualBilled;
 
           const coldTurn = usage.cacheReadTokens === 0;
-          // Only a warm (Eq. 2) rebase busts cache the client already paid for;
-          // cold-window / model-change / client-compaction rebases carry no
-          // extra bust penalty.
-          const warmBust = row.rebaseTriggered === true && row.rebaseReason === "eq2-warm";
+          // A warm (Eq. 2) or context-cliff rebase busts cache the client
+          // already paid for; cold-window / model-change / client-compaction
+          // rebases carry no extra bust penalty.
+          const warmBust = row.rebaseTriggered === true && (row.rebaseReason === "eq2-warm" || row.rebaseReason === "context-cliff");
 
+          let baseRaw: number;
           if (warmBust) {
-            // The re-prefilled surviving tokens are already inside actualBilled
+            // The re-prefilled surviving tokens are already inside baseActual
             // at `w`; without the rebase they would have stayed cached at `c`.
-            row.cacheBustPenaltyUsd = (row.activeContextTokens ?? 0) * (w - c) * p;
-            row.estimatedCostRawUsd = Math.max(0, actualBilled - row.cacheBustPenaltyUsd + row.tokensSaved * c * p);
+            const baseBust = (row.activeContextTokens ?? 0) * (w - c) * p;
+            baseRaw = Math.max(0, baseActual - baseBust + row.tokensSaved * c * p);
+            row.cacheBustPenaltyUsd = baseBust * actualMult;
           } else {
             row.cacheBustPenaltyUsd = 0;
             if (coldTurn) {
               // Cold turn: everything the client would have sent was uncached
               // (a cache write), including the tokens we removed.
-              row.estimatedCostRawUsd = actualBilled + row.tokensSaved * w * p;
+              baseRaw = baseActual + row.tokensSaved * w * p;
             } else {
               // Warm turn: previously-saved prefix tokens would have been
               // cached reads (`c`); this turn's fresh birth savings would have
               // been uncached writes (`w`).
-              row.estimatedCostRawUsd = actualBilled + row.tokensSaved * c * p + birthSavedTokens * (w - c) * p;
+              baseRaw = baseActual + row.tokensSaved * c * p + birthSavedTokens * (w - c) * p;
             }
           }
+          row.estimatedCostRawUsd = baseRaw * rawMult;
           row.estNetUsdSaved = row.estimatedCostRawUsd - row.estimatedCostBilledUsd;
         }
       }

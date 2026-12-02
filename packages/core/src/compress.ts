@@ -88,7 +88,7 @@ export class Engine {
     });
     this.router = options.router ?? ContentRouter.create();
     this.birth = new BirthPipeline(config, this.ccr, this.router);
-    this.cacheModel = options.cacheModel ?? new CacheModel(config.profile as ConfiguredProfile);
+    this.cacheModel = options.cacheModel ?? new CacheModel(config.profile as ConfiguredProfile, config.pricingOverrides);
     this.lifecycle = new LifecycleEngine({ config, ccr: this.ccr, birth: this.birth, cacheModel: this.cacheModel, now: options.now });
   }
 

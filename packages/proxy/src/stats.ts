@@ -70,6 +70,7 @@ export interface RebasesAgg {
   total: number;
   cold: number;
   warm: number;
+  cliff: number;
   ceiling: number;
   other: number;
 }
@@ -96,7 +97,7 @@ export interface StatsSummary {
 }
 
 const emptyAgg = (): StatsAgg => ({ requests: 0, tokensBefore: 0, tokensAfter: 0, tokensSaved: 0 });
-const emptyRebases = (): RebasesAgg => ({ total: 0, cold: 0, warm: 0, ceiling: 0, other: 0 });
+const emptyRebases = (): RebasesAgg => ({ total: 0, cold: 0, warm: 0, cliff: 0, ceiling: 0, other: 0 });
 
 function addTo(map: Map<string, StatsAgg>, key: string, s: RequestStats): void {
   const e = map.get(key) ?? emptyAgg();
@@ -199,6 +200,7 @@ export class StatsWriter {
         switch (s.rebaseReason) {
           case "cold-window": rebases.cold++; break;
           case "eq2-warm": rebases.warm++; break;
+          case "context-cliff": rebases.cliff++; break;
           case "local-context-ceiling": rebases.ceiling++; break;
           default: rebases.other++; break;
         }
