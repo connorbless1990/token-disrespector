@@ -1,6 +1,6 @@
 {
   "name": "token-disrespector",
-  "version": "2.0.0",
+  "version": "2.0.1",
   "private": true,
   "description": "token-disrespector \u2014 local-first context compression for AI coding agents. It shrinks the conversation on the way to the model, keeps every original one fetch away, and never lets your bill or your KV cache feel it. Node.js, zero runtime dependencies.",
   "license": "MIT",

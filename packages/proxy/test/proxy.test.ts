@@ -342,7 +342,7 @@ test("GET /health reports upstream, ccr, profile, sessions, version", async () =
     assert.equal(res.status, 200);
     const j = (await res.json()) as Record<string, unknown>;
     assert.equal(j.ok, true);
-    assert.equal(j.version, "2.0.0");
+    assert.equal(j.version, "2.0.1");
     assert.equal(j.upstreamBase, `http://127.0.0.1:${h.upstream.port}`);
     assert.equal(j.profileConfig, "auto");
     assert.equal((j.ccr as Record<string, unknown>).enabled, true);

@@ -22,7 +22,7 @@ import { resolveUpstreamBase, type UpstreamEnv } from "./upstream.ts";
 import { StatsWriter, type RequestStats } from "./stats.ts";
 import { ToolRegistry, DEFAULT_HOT_TOOLS, isDeferToolsOn, parseHotTools } from "./tool-registry.ts";
 
-export const PROXY_VERSION = "2.0.0";
+export const PROXY_VERSION = "2.0.1";
 
 /** Nominal blended input-token price used for ESTIMATED dollar accounting. */
 export const ESTIMATED_USD_PER_INPUT_TOKEN = 3e-6; // ~$3 / 1M input tokens

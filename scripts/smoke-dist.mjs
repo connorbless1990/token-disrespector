@@ -89,7 +89,7 @@ const home = mkdtempSync(join(tmpdir(), "tds-smoke-"));
       if (!health) await wait(100);
     }
     if (!health) throw new Error("proxy did not become healthy");
-    ok("proxy /health from dist", health.ok === true && health.version === "2.0.0", `v${health.version}`);
+    ok("proxy /health from dist", health.ok === true && health.version === "2.0.1", `v${health.version}`);
 
     // OpenAI
     const oai = await fetch(`http://127.0.0.1:${pxPort}/v1/chat/completions`, {

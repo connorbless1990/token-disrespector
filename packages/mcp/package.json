@@ -1,7 +1,7 @@
 {
   "name": "@token-disrespector/mcp",
   "mcpName": "io.github.connorbless1990/token-disrespector",
-  "version": "2.0.0",
+  "version": "2.0.1",
   "description": "Minimal MCP stdio server exposing CCR retrieval (tds_retrieve) and stats (tds_stats) to agent hosts.",
   "license": "MIT",
   "author": "Akshay Singh",
@@ -38,7 +38,7 @@
     }
   },
   "dependencies": {
-    "@token-disrespector/core": "^2.0.0"
+    "@token-disrespector/core": "^2.0.1"
   },
   "engines": {
     "node": ">=20"
