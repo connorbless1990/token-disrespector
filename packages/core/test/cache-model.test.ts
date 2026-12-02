@@ -4,8 +4,12 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
   CacheModel,
+  CLIFF_REBASE_COOLDOWN_TURNS,
   eq2Gate,
   type RebasePlan,
   type TurnMeta,
@@ -328,4 +332,229 @@ test("warm-rebase cooldown does not gate cold-window or context-ceiling rebases"
   }));
   assert.equal(ceil.shouldRebase, true);
   assert.equal(ceil.reason, "local-context-ceiling");
+});
+
+// ---------------------------------------------------------------------------
+// Unified per-model pricing drives Eq. 2
+// ---------------------------------------------------------------------------
+
+test("Fable 5.2 (c=0.025, w=1.25) refuses flat-tier eq2-warm for 40–60% dead weight", () => {
+  const cm = new CacheModel();
+  // 40% dead weight → b/sAfter = 0.67, far below Fable's ~2.94x threshold.
+  const d1 = cm.decideRebase(plan({
+    provider: "anthropic",
+    model: "claude-fable-5-2",
+    idleSec: 10,
+    reclaimableTokens: 40_000,
+    activeTokensBefore: 100_000,
+    activeTokensAfter: 60_000,
+  }));
+  assert.equal(d1.shouldRebase, false);
+  assert.equal(d1.reason, "none");
+
+  // 60% dead weight → b/sAfter = 1.5, still below the threshold.
+  const d2 = cm.decideRebase(plan({
+    provider: "anthropic",
+    model: "claude-fable-5-2",
+    idleSec: 10,
+    reclaimableTokens: 60_000,
+    activeTokensBefore: 100_000,
+    activeTokensAfter: 40_000,
+  }));
+  assert.equal(d2.shouldRebase, false);
+  assert.equal(d2.reason, "none");
+});
+
+test("Opus 4.6 (c=0.10, w=1.25) still fires eq2-warm for 50% dead weight", () => {
+  const cm = new CacheModel();
+  const d = cm.decideRebase(plan({
+    provider: "anthropic",
+    model: "claude-opus-4-6",
+    idleSec: 10,
+    reclaimableTokens: 50_000,
+    activeTokensBefore: 100_000,
+    activeTokensAfter: 50_000,
+  }));
+  assert.equal(d.shouldRebase, true);
+  assert.equal(d.reason, "eq2-warm");
+});
+
+// ---------------------------------------------------------------------------
+// context-cliff backstop
+// ---------------------------------------------------------------------------
+
+test("context-cliff fires for cliff-bearing models near their cliff", () => {
+  const cm = new CacheModel();
+  // claude-haiku-5-5: 100k cliff, 20k headroom ⇒ fires at ≥ 80k projected.
+  const haiku = cm.decideRebase(plan({
+    provider: "anthropic",
+    model: "claude-haiku-5-5",
+    idleSec: 10,
+    reclaimableTokens: 5_000,
+    activeTokensBefore: 81_000,
+    activeTokensAfter: 76_000,
+  }));
+  assert.equal(haiku.shouldRebase, true);
+  assert.equal(haiku.reason, "context-cliff");
+
+  // gpt-6.2-astra: 272k cliff, 20k headroom ⇒ fires at ≥ 252k.
+  const astra = cm.decideRebase(plan({
+    provider: "openai",
+    model: "gpt-6.2-astra",
+    idleSec: 10,
+    reclaimableTokens: 5_000,
+    activeTokensBefore: 253_000,
+    activeTokensAfter: 248_000,
+  }));
+  assert.equal(astra.reason, "context-cliff");
+
+  // gemini-3.1-pro: 200k cliff ⇒ fires at ≥ 180k.
+  const pro = cm.decideRebase(plan({
+    provider: "gemini",
+    model: "gemini-3.1-pro",
+    idleSec: 10,
+    reclaimableTokens: 5_000,
+    activeTokensBefore: 181_000,
+    activeTokensAfter: 176_000,
+  }));
+  assert.equal(pro.reason, "context-cliff");
+});
+
+test("context-cliff stays silent for flat-1M models and below the cliff", () => {
+  const cm = new CacheModel();
+  // Fable 5.2 is flat — even at 90k projected there is no cliff to trip.
+  const flat = cm.decideRebase(plan({
+    provider: "anthropic",
+    model: "claude-fable-5-2",
+    idleSec: 10,
+    reclaimableTokens: 5_000,
+    activeTokensBefore: 90_000,
+    activeTokensAfter: 85_000,
+  }));
+  assert.equal(flat.reason, "none");
+
+  // haiku-5-5 just below its 80k guard stays quiet.
+  const below = cm.decideRebase(plan({
+    provider: "anthropic",
+    model: "claude-haiku-5-5",
+    idleSec: 10,
+    reclaimableTokens: 5_000,
+    activeTokensBefore: 79_000,
+    activeTokensAfter: 74_000,
+  }));
+  assert.equal(below.reason, "none");
+});
+
+test("context-cliff respects CLIFF_REBASE_COOLDOWN_TURNS", () => {
+  const cm = new CacheModel();
+  const near = {
+    provider: "anthropic",
+    model: "claude-haiku-5-5",
+    idleSec: 10,
+    reclaimableTokens: 5_000,
+    activeTokensBefore: 81_000,
+    activeTokensAfter: 76_000,
+  } as const;
+  assert.equal(cm.decideRebase(plan({ ...near, turnsSinceLastCliffRebase: 0 })).shouldRebase, false);
+  assert.equal(cm.decideRebase(plan({ ...near, turnsSinceLastCliffRebase: CLIFF_REBASE_COOLDOWN_TURNS - 1 })).shouldRebase, false);
+  const at = cm.decideRebase(plan({ ...near, turnsSinceLastCliffRebase: CLIFF_REBASE_COOLDOWN_TURNS }));
+  assert.equal(at.shouldRebase, true);
+  assert.equal(at.reason, "context-cliff");
+});
+
+test("context-cliff yields to a free cold-window", () => {
+  const cm = new CacheModel();
+  const d = cm.decideRebase(plan({
+    provider: "anthropic",
+    model: "claude-haiku-5-5",
+    idleSec: 300,
+    reclaimableTokens: 5_000,
+    activeTokensBefore: 81_000,
+    activeTokensAfter: 76_000,
+  }));
+  assert.equal(d.shouldRebase, true);
+  assert.equal(d.reason, "cold-window", "cold-window (free) takes precedence over a cliff rebase");
+});
+
+// ---------------------------------------------------------------------------
+// persistence: pricing/cliff refresh over stale disk state
+// ---------------------------------------------------------------------------
+
+test("CacheModel.load() refreshes (c, w) and cliff metadata over stale v2.1 disk state", async () => {
+  const home = mkdtempSync(join(tmpdir(), "tds-cache-load-"));
+  try {
+    writeFileSync(
+      join(home, "cache-model.json"),
+      JSON.stringify({
+        "anthropic:claude-fable-5-2": {
+          profile: "short-ttl-cloud",
+          effectiveCacheRatio: 0.10,   // stale v2.1 prior
+          cacheWriteRatio: 1.0,        // stale
+          longContextTokens: 999_999,  // stale bogus cliff
+          longContextMult: 9,
+          observations: 5,
+          emaOverheadTokens: 42,
+          emaTtftMs: 400,
+        },
+      })
+    );
+    const cm = new CacheModel();
+    await cm.load(home);
+    const st = cm.modelStates().get("anthropic:claude-fable-5-2")!;
+    assert.equal(st.effectiveCacheRatio, 0.025, "c refreshed to Fable 5.2");
+    assert.equal(st.cacheWriteRatio, 1.25, "w refreshed to 1.25");
+    assert.equal(st.longContextTokens, undefined, "stale cliff discarded (Fable is flat)");
+    assert.equal(st.longContextMult, undefined, "stale mult discarded");
+    assert.equal(st.observations, 5, "learned telemetry survives");
+    assert.equal(st.emaOverheadTokens, 42, "learned overhead survives");
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+// ---------------------------------------------------------------------------
+// closed-loop overhead tracking
+// ---------------------------------------------------------------------------
+
+test("observe() updates emaOverheadTokens on every turn, including rebased turns", () => {
+  const cm = new CacheModel();
+  // First observation seeds the EMA with the raw delta.
+  cm.observe(usage({ provider: "openai", model: "m", inputTokens: 1000, estimatedInputTokens: 900 }), meta({ rebased: true }));
+  assert.equal(cm.modelStates().get("openai:m")!.emaOverheadTokens, 100);
+
+  // Second observation blends 0.3 * delta + 0.7 * previous.
+  cm.observe(usage({ provider: "openai", model: "m", inputTokens: 2000, estimatedInputTokens: 1500 }), meta());
+  assert.equal(cm.modelStates().get("openai:m")!.emaOverheadTokens, 0.3 * 500 + 0.7 * 100);
+
+  // No negative drift: an over-estimate does not reduce the learned overhead.
+  cm.observe(usage({ provider: "openai", model: "m", inputTokens: 800, estimatedInputTokens: 1000 }), meta());
+  assert.equal(cm.modelStates().get("openai:m")!.emaOverheadTokens, 0.7 * (0.3 * 500 + 0.7 * 100));
+});
+
+test("getOverheadTokens rounds the learned EMA", () => {
+  const cm = new CacheModel();
+  cm.observe(usage({ inputTokens: 1000, estimatedInputTokens: 900 }), meta());
+  assert.equal(cm.getOverheadTokens("openai", "m"), 100);
+});
+
+// ---------------------------------------------------------------------------
+// local-context-ceiling cooldown (independent of warm cooldown)
+// ---------------------------------------------------------------------------
+
+test("local-context-ceiling respects a 3-turn cooldown independent of turnsSinceLastWarmRebase", () => {
+  const cm = new CacheModel();
+  const ceiling = {
+    profile: "local-compute",
+    provider: "local",
+    model: "llama3",
+    activeTokensBefore: 30_000,
+    activeTokensAfter: 12_000,
+    reclaimableTokens: 18_000,
+    maxActiveTokens: 28_000,
+  } as const;
+  assert.equal(cm.decideRebase(plan({ ...ceiling, turnsSinceLastCeilingRebase: 0 })).shouldRebase, false, "turn 0 suppressed");
+  assert.equal(cm.decideRebase(plan({ ...ceiling, turnsSinceLastCeilingRebase: 2 })).shouldRebase, false, "turn 2 suppressed");
+  const at = cm.decideRebase(plan({ ...ceiling, turnsSinceLastCeilingRebase: 3, turnsSinceLastWarmRebase: 0 }));
+  assert.equal(at.shouldRebase, true, "turn 3 fires even with a fresh warm cooldown");
+  assert.equal(at.reason, "local-context-ceiling");
 });

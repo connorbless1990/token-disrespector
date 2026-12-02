@@ -1018,3 +1018,53 @@ test("resolveEngineConfig: TDS_PROFILE and TDS_LOCAL_MAX_TOKENS env feed the eng
   assert.equal(cfg.local.maxActiveTokens, 12345);
   assert.equal(cfg.local.idleRebaseSec, 90);
 });
+
+test("parseArgs: --local-hysteresis and --local-ceiling-cooldown wire through", () => {
+  const { flags } = parseArgs(["proxy", "--local-hysteresis", "0.8", "--local-ceiling-cooldown", "5"]);
+  assert.equal(flags["local-hysteresis"], "0.8");
+  assert.equal(flags["local-ceiling-cooldown"], "5");
+});
+
+test("resolveEngineConfig: new local/rebase/pricing env vars are honored and clamped", async () => {
+  const { resolveEngineConfig, resolveModelPricing } = await import("@token-disrespector/core");
+  const env = {
+    ...process.env,
+    TDS_LOCAL_CEILING_HYSTERESIS: "0.85",
+    TDS_LOCAL_CEILING_COOLDOWN: "5",
+    TDS_CLIFF_HEADROOM_TOKENS: "30000",
+    TDS_MODEL_PRICING: JSON.stringify({ "claude-fable-5-2": { pricePerToken: 1e-6 } }),
+  } as NodeJS.ProcessEnv;
+  const cfg = resolveEngineConfig({}, env);
+  assert.equal(cfg.local.hysteresisRatio, 0.85);
+  assert.equal(cfg.local.ceilingCooldownTurns, 5);
+  assert.equal(cfg.rebase.cliffHeadroomTokens, 30000);
+  assert.equal(resolveModelPricing("anthropic", "claude-fable-5-2", cfg.pricingOverrides).pricePerToken, 1e-6);
+});
+
+test("resolveEngineConfig: hysteresis ratios clamp to their bounds", async () => {
+  const { resolveEngineConfig } = await import("@token-disrespector/core");
+  const env = {
+    ...process.env,
+    TDS_LOCAL_CEILING_HYSTERESIS: "2.0", // > 0.95 ⇒ clamps to 0.95
+    TDS_CLIFF_HYSTERESIS: "0.1",         // < 0.40 ⇒ clamps to 0.40
+  } as NodeJS.ProcessEnv;
+  const cfg = resolveEngineConfig({}, env);
+  assert.equal(cfg.local.hysteresisRatio, 0.95);
+  assert.equal(cfg.rebase.cliffHysteresisRatio, 0.40);
+});
+
+test("resolveEngineConfig: programmatic local.maxActiveTokens does not clobber idle/cooldown env", async () => {
+  const { resolveEngineConfig } = await import("@token-disrespector/core");
+  const env = {
+    ...process.env,
+    TDS_LOCAL_IDLE_REBASE_SEC: "90",
+    TDS_LOCAL_CEILING_COOLDOWN: "5",
+  } as NodeJS.ProcessEnv;
+  // This is exactly what `runProxy` now passes when only --local-max-tokens is
+  // given: a local override carrying ONLY maxActiveTokens.
+  const cfg = resolveEngineConfig({ local: { maxActiveTokens: 2000 } }, env);
+  assert.equal(cfg.local.maxActiveTokens, 2000);
+  assert.equal(cfg.local.idleRebaseSec, 90, "idleRebaseSec must keep resolving from env");
+  assert.equal(cfg.local.ceilingCooldownTurns, 5, "ceilingCooldownTurns must keep resolving from env");
+  assert.equal(cfg.local.hysteresisRatio, 0.70, "hysteresisRatio keeps its default");
+});

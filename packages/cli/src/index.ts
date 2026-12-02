@@ -366,6 +366,8 @@ async function cmdProxy(args: string[]): Promise<number> {
     profile: typeof flags.profile === "string" ? (flags.profile as string) : undefined,
     maxTokens: flagNumber(flags, "max-tokens"),
     localMaxTokens: flagNumber(flags, "local-max-tokens"),
+    localHysteresis: flagNumber(flags, "local-hysteresis"),
+    localCeilingCooldown: flagNumber(flags, "local-ceiling-cooldown"),
     deferTools: resolveDeferToolsFlag(flags["defer-tools"]),
     hotTools: typeof flags["hot-tools"] === "string" ? (flags["hot-tools"] as string) : undefined,
   });
@@ -426,6 +428,7 @@ Usage:
   tds proxy [--port N] [--ccr on|off] [--budget N]
               [--profile auto|short-ttl-cloud|persistent-cache|local-compute]
               [--max-tokens N] [--local-max-tokens N]
+              [--local-hysteresis R] [--local-ceiling-cooldown N]
               [--defer-tools] [--hot-tools a,b,c]
   tds stats [--days 7] [--model M] [--profile P]
   tds simulate --file prompt.json  offline engine run (no network)
@@ -436,6 +439,10 @@ Environment:
   TDS_PROFILE         auto|short-ttl-cloud|persistent-cache|local-compute
   TDS_LOCAL_MAX_TOKENS  active context ceiling for local-compute (default 28000)
   TDS_LOCAL_IDLE_REBASE_SEC  optional local idle rebase threshold (default 60)
+  TDS_LOCAL_CEILING_HYSTERESIS  ceiling deep-sweep floor ratio (default 0.70)
+  TDS_LOCAL_CEILING_COOLDOWN  ceiling rebase cooldown turns (default 3)
+  TDS_CLIFF_HEADROOM_TOKENS  headroom kept below a model's long-context cliff (default 20000)
+  TDS_MODEL_PRICING    JSON map of per-model pricing overrides
   TDS_UPSTREAM_URL    where the PROXY forwards (any OpenAI/Anthropic/Gemini base)
   TDS_COPILOT_PATH    where the copilot binary lives (same as --copilot)
   TDS_COPILOT_LANE    native|byok — same as --lane (local models: byok)

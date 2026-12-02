@@ -17,6 +17,7 @@ export * from "./ccr.ts";
 export * from "./unwrap.ts";
 export * from "./compressors/index.ts";
 export * from "./birth.ts";
+export * from "./pricing.ts";
 export * from "./cache-model.ts";
 export * from "./lifecycle.ts";
 export * from "./compress.ts";

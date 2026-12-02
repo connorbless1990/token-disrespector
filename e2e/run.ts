@@ -445,7 +445,10 @@ async function runRebaseScene(home: string): Promise<void> {
       check("CCR: tool_args retrieve is kind=tool_args with the original content", args?.kind === "tool_args" && content === LONG_CONTENT, `${args?.kind ?? "?"} ${content.length} chars`);
     }
 
-    // Stats: 4 rows (one per turn), with rebaseTriggered on the eviction turns.
+    // Stats: 4 rows (one per turn). The hysteresis deep sweep now handles every
+    // eviction class (stale image + bulky tool args) in ONE atomic ceiling
+    // rebase (turn 2), and the ceiling cooldown keeps turns 3-4 quiet — so
+    // exactly one rebased row, not two staggered single-class rebases.
     const statsDir = join(home, "stats-local");
     const rows = await waitForStatsRows(statsDir, 4);
     const { readdir, readFile } = await import("node:fs/promises");
@@ -461,7 +464,7 @@ async function runRebaseScene(home: string): Promise<void> {
       }
     }
     check("stats: one JSONL row per rebase-scene turn", rows === 4, `${rows} rows`);
-    check("stats: rebaseTriggered recorded on eviction turns", rebasedRows >= 2, `${rebasedRows} rebased rows`);
+    check("stats: rebaseTriggered recorded on the single ceiling sweep", rebasedRows === 1, `${rebasedRows} rebased rows`);
 
     await upstream.close();
     await proxy.close();

@@ -6,6 +6,7 @@
  * protocol adapters decode/encode between wire shapes and `CanonicalRequest`.
  */
 import type { CacheProfile } from "./ir.ts";
+import type { PricingOverrides } from "./pricing.ts";
 import type { WrapperSpec } from "./unwrap.ts";
 
 /** One part of a message content array. */
@@ -161,6 +162,12 @@ export interface RebaseConfig {
   obsMaxAgeTurns: number;
   /** Minimum reclaimable tokens before any atomic rebase fires. */
   minReclaimTokens: number;
+  /** Headroom (tokens) kept below a model's long-context cliff before a backstop rebase. */
+  cliffHeadroomTokens?: number;
+  /** Deep-sweep floor ratio for cliff backstops (env: TDS_CLIFF_HYSTERESIS). */
+  cliffHysteresisRatio?: number;
+  /** Cooldown (turns) between cliff backstop rebases (env: TDS_CLIFF_COOLDOWN). */
+  cliffCooldownTurns?: number;
 }
 
 /** local-compute Context-Ceiling settings (env: TDS_LOCAL_*). */
@@ -169,6 +176,10 @@ export interface LocalConfig {
   maxActiveTokens: number;
   /** Optional idle rebase threshold (sec); 0 disables. */
   idleRebaseSec: number;
+  /** Ceiling hysteresis ratio for the deep-sweep floor (env: TDS_LOCAL_CEILING_HYSTERESIS). */
+  hysteresisRatio?: number;
+  /** Cooldown (turns) between ceiling rebases (env: TDS_LOCAL_CEILING_COOLDOWN). */
+  ceilingCooldownTurns?: number;
 }
 
 /** Engine configuration (resolved from defaults + env + explicit overrides). */
@@ -188,8 +199,11 @@ export interface EngineConfig {
   budget: BudgetConfig;
   /** Cache regime override: `auto` | `short-ttl-cloud` | `persistent-cache` | `local-compute`. */
   profile: CacheProfile | "auto";
-  local: LocalConfig;
+  /** Local-compute ceiling settings; only pass the fields you want to override. */
+  local: Partial<LocalConfig>;
   rebase: RebaseConfig;
+  /** Programmatic per-model pricing overrides (highest precedence). */
+  pricingOverrides?: PricingOverrides;
 }
 
 /** Resolved runtime configuration (all fields concrete). */
@@ -213,11 +227,17 @@ export interface ResolvedEngineConfig {
   local: {
     maxActiveTokens: number;
     idleRebaseSec: number;
+    hysteresisRatio: number;
+    ceilingCooldownTurns: number;
   };
   rebase: {
     imageMaxAgeTurns: number;
     toolArgMaxAgeTurns: number;
     obsMaxAgeTurns: number;
     minReclaimTokens: number;
+    cliffHeadroomTokens: number;
+    cliffHysteresisRatio: number;
+    cliffCooldownTurns: number;
   };
+  pricingOverrides: PricingOverrides;
 }

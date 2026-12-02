@@ -7,6 +7,7 @@ import { existsSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { aliasLegacyEnv } from "./env.ts";
+import { loadPricingOverrides } from "./pricing.ts";
 import type { CacheProfile } from "./ir.ts";
 import type { BudgetConfig, CcrConfig, EngineConfig, LocalConfig, RebaseConfig, ResolvedEngineConfig } from "./types.ts";
 
@@ -46,6 +47,11 @@ export function defaultHome(env: EnvLike = process.env): string {
   return cachedDefaultHome;
 }
 
+/** Clamp a numeric value into [min, max]. */
+function clamp(n: number, min: number, max: number): number {
+  return Math.min(max, Math.max(min, n));
+}
+
 export function resolveEngineConfig(
   overrides: Partial<EngineConfig> = {},
   env: EnvLike = process.env
@@ -56,6 +62,20 @@ export function resolveEngineConfig(
     if (!raw) return fallback;
     const n = Number(raw);
     return Number.isFinite(n) && n > 0 ? n : fallback;
+  };
+  // Like envNum but accepts 0 (used for idle/cooldown knobs where 0 is meaningful).
+  const envNonNegNum = (name: string, fallback: number): number => {
+    const raw = env[name];
+    if (!raw) return fallback;
+    const n = Number(raw);
+    return Number.isFinite(n) && n >= 0 ? n : fallback;
+  };
+  // Clamp a finite ratio to [min, max]; non-finite falls back.
+  const envRatio = (name: string, fallback: number, min: number, max: number): number => {
+    const raw = env[name];
+    if (!raw) return fallback;
+    const n = Number(raw);
+    return Number.isFinite(n) ? clamp(n, min, max) : fallback;
   };
   const envBool = (name: string, fallback: boolean): boolean => {
     const raw = env[name]?.toLowerCase();
@@ -99,13 +119,22 @@ export function resolveEngineConfig(
     profile,
     local: {
       maxActiveTokens: local.maxActiveTokens ?? envNum("TDS_LOCAL_MAX_TOKENS", 28_000),
-      idleRebaseSec: local.idleRebaseSec ?? envNum("TDS_LOCAL_IDLE_REBASE_SEC", 60),
+      idleRebaseSec: Math.max(0, local.idleRebaseSec ?? envNonNegNum("TDS_LOCAL_IDLE_REBASE_SEC", 60)),
+      hysteresisRatio: clamp(local.hysteresisRatio ?? envRatio("TDS_LOCAL_CEILING_HYSTERESIS", 0.70, 0.30, 0.95), 0.30, 0.95),
+      ceilingCooldownTurns: Math.max(0, Math.floor(local.ceilingCooldownTurns ?? envNonNegNum("TDS_LOCAL_CEILING_COOLDOWN", 3))),
     },
     rebase: {
       imageMaxAgeTurns: rebase.imageMaxAgeTurns ?? envNum("TDS_REBASE_IMG_AGE", 2),
       toolArgMaxAgeTurns: rebase.toolArgMaxAgeTurns ?? envNum("TDS_REBASE_ARGS_AGE", 3),
       obsMaxAgeTurns: rebase.obsMaxAgeTurns ?? envNum("TDS_REBASE_OBS_AGE", 5),
       minReclaimTokens: rebase.minReclaimTokens ?? envNum("TDS_REBASE_MIN_RECLAIM", 3_000),
+      cliffHeadroomTokens: rebase.cliffHeadroomTokens ?? envNum("TDS_CLIFF_HEADROOM_TOKENS", 20_000),
+      cliffHysteresisRatio: clamp(rebase.cliffHysteresisRatio ?? envRatio("TDS_CLIFF_HYSTERESIS", 0.75, 0.40, 0.95), 0.40, 0.95),
+      cliffCooldownTurns: Math.max(0, Math.floor(rebase.cliffCooldownTurns ?? envNonNegNum("TDS_CLIFF_COOLDOWN", 3))),
+    },
+    pricingOverrides: {
+      ...loadPricingOverrides(env, defaultHome(env)),
+      ...(overrides.pricingOverrides ?? {}),
     },
   };
 }

@@ -215,6 +215,7 @@ export type RebaseReason =
   | "model-change"
   | "client-compaction"
   | "eq2-warm"
+  | "context-cliff"
   | "local-context-ceiling"
   | "local-idle";
 
