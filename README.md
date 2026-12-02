@@ -61,74 +61,85 @@ the original is one tool call away, byte for byte:
 > shrinks a lot; plain prose does not. Your saving depends on what your agent
 > actually sends.
 
-## Honest numbers: real live runs vs. synthetic benchmarks
+## Numbers
 
-Everything below is real API billing telemetry, not vibes. We show the bad
-cases alongside the good ones so the numbers never look "too good."
+### A. Real live runs (raw API telemetry — no estimates)
 
-### A. Real live sessions (actual bills, zero mock data)
+Every number below comes straight from the provider API response logs on the
+same real coding repo (same task; step counts vary naturally because each run
+chooses its own tool calls). **Zero estimates or modeled numbers here.**
 
-**Claude Fable 5.2 — nonstop 54-turn sprint** (zero pauses > 4 min, mostly
-Markdown docs):
+**1. Claude Fable 5.2 — With `tds` vs. Without `tds`** (nonstop sprints, zero
+pauses > 4 min):
 
-| Metric | Raw | With `tds` |
-|---|---|---|
-| API input tokens sent | 11.63M | **4.74M (-59.2%)** |
-| Peak prompt size | ~345k tokens | **158k** (ended Turn 54 at **74.6k**) |
-| Turns over Anthropic's 200k surcharge cliff | 31 of 54 | **0 of 54** |
+| Metric (raw API) | Without `tds` (24 steps) | With `tds` (53 steps) |
+|---|---:|---:|
+| Total API input tokens | 3,827,703 | 4,742,040 |
+| Avg input / step | 159,488 | **89,472 (-43.9%)** |
+| Peak prompt size | 249,055 | **157,942 (-36.6%)** |
+| Final-step prompt size | 249,055 | **74,600 (-70.0%)** |
+| Steps over 200k cliff | 9 / 24 (hit at step 16) | **0 / 53** |
+| Cache reads | 3,592,752 (93.9%) | 3,931,577 (82.9% · 46/46 warm turns = 100%) |
+| Cache writes | 234,899 | 810,353 (incl. 7 warm cleanups, 0 errors) |
+| Output tokens | 67,028 | 100,397 |
+| Avg speed | 99.4 tok/s | 90.3 tok/s |
 
-A no-`tds` run on the same repo crossed 200k by step 16. **46/46 warm turns
-hit 100.0% exact prompt cache**, 7 clean cleanups, 0 errors.
+**2. Gemini 4 Neon — With `tds` vs. Without `tds`** (nonstop sprints, zero
+pauses > 4 min):
 
-**Input-cost math on those 54 turns.** Cleanups trade `+348k` cache writes for
-`7.24M` cache reads:
+| Metric (raw API) | Without `tds` (10 steps) | With `tds` (15 steps, pre-cooldown) | With `tds` (30 steps) |
+|---|---:|---:|---:|
+| Total API input tokens | 629,488 | 876,168 | 1,513,384 |
+| Avg input / step | 62,949 | **58,411 (-7.2%)** | **50,446 (-19.9%)** |
+| Peak prompt size | 96,146 | 102,511 | 94,365 |
+| Final-step prompt size | 96,146 | **44,561 (-53.7%)** | **57,088 (-40.6%)** |
+| Uncached input | 100,245 | 198,316 (2 cleanups) | 293,595 (4 cleanups) |
+| Cache reads | 529,243 (84.1%) | 677,852 (77.4%) | 1,219,789 (80.6%) |
+| Output tokens | 10,227 | 29,097 | 36,235 |
+| Avg speed | 80.7 tok/s | 84.8 tok/s | 80.3 tok/s |
 
-| Tier (in / cache read / cache write) | Flat | Counting the 2× >200k tier |
-|---|---|---|
-| Standard Sonnet ($3 / $0.30 / $3.75) | $5.09 → **$4.22 (-17.1%)** | $8.45 → **$4.22 (-50.1%)** |
-| … incl. 100.4k output tokens | $6.59 → **$5.73 (-13.2%)** | $9.96 → **$5.73 (-42.5%)** |
-| Opus ($15 / $1.50 / $18.75) | $25.44 → **$21.10 (-17.1%)** | $42.27 → **$21.10 (-50.1%)** |
-| … incl. 100.4k output tokens | $32.97 → **$28.63 (-13.2%)** | $49.80 → **$28.63 (-42.5%)** |
+Proxy overhead measured ~11 ms/req on Neon and ~20 ms/req on Fable; 0
+warm-turn cache breaks on either model.
 
-Caveat: ultra-cheap cache-read tiers (50× write-to-read, like $10 write vs
-$0.20 read) make nonstop warm cleanups cost **more** flat — `$6.86 → $8.89`
-(+$2.03) — and only save by dodging the >200k surcharge (`$10.75 → $8.89`,
--17.3%). Real sessions with pauses save more: cache writes are free once the
-cloud cache expires.
+### B. Estimated dollar impact (counterfactual pricing math)
 
-**Gemini 4 Neon — 31-request nonstop sprint (4 cleanups):**
+What the `tds` runs above would have cost without `tds` on the exact same
+turns, priced across public tiers.
 
-| Metric | Raw | With `tds` |
-|---|---|---|
-| Message tokens | 2.40M | **710k (-70.4%)** |
-| API input tokens (36.4k output untouched) | 3.20M | **1.51M (-52.7%)** |
+**1. Claude Fable 5.2** (53-step nonstop sprint — proxy removed 6.89M input
+tokens; traded +348k cache writes for 7.24M fewer cache reads):
 
-| Tier (in / cache read / out) | Input $ | Total (incl. output) |
-|---|---|---|
-| Gemini Pro, 10% cache ($2.00 / $0.20 / $12) | $0.96 → **$0.83** (-$0.13 · -13.2%) | $1.39 → **$1.27** (-9.1%) |
-| Gemini 2.5 Pro, 10% cache ($1.25 / $0.125 / $10) | $0.60 → **$0.52** (-$0.08 · -13.2%) | $0.96 → **$0.88** (-8.2%) |
-| Gemini 2.5 Pro, 25% cache ($1.25 / $0.3125 / $10) | $1.17 → **$0.75** (-$0.42 · -35.8%) | $1.53 → **$1.11** (-27.3%) |
+| Pricing tier (in / cache read / cache write) | Input $ (flat) | Input $ (w/ 2× >200k tier) | Total bill incl. 100.4k output (flat / w/ >200k) |
+|---|---|---|---|
+| Sonnet ($3 / $0.30 / $3.75) | $5.09 → **$4.22 (-17.1%)** | $8.45 → **$4.22 (-50.1%)** | $6.59 → **$5.73 (-13.2%)** · $9.96 → **$5.73 (-42.5%)** |
+| Opus ($15 / $1.50 / $18.75) | $25.44 → **$21.10 (-17.1%)** | $42.27 → **$21.10 (-50.1%)** | $32.97 → **$28.63 (-13.2%)** · $49.80 → **$28.63 (-42.5%)** |
 
-**Gemini 4 Neon — 16-request short burst (pre-cooldown build):**
+On 50× write-to-read tiers ($10 write / $0.20 read), nonstop warm cleanups
+cost more flat ($6.86 → $8.89, +$2.03) and only save by avoiding the >200k
+tier ($10.75 → $8.89, -17.3%).
 
-| Metric | Raw | With `tds` |
-|---|---|---|
-| Message tokens | 794k | **466k (-41.3%)** |
-| API input tokens (29.4k output untouched) | 1.20M | **876k (-27.2%)** |
-| Final turn prompt | 102.5k | **44.6k** |
+**2. Gemini 4 Neon** (30-step sprint vs. 15-step pre-cooldown burst):
 
-100% warm cache hits, ~11 ms proxy overhead. Input $ at 10% cache
-($2.00/$0.20): `$0.44 → $0.53` (+$0.10 · **+22.4% more**); at $1.25/$0.125:
-`$0.27 → $0.33` (+$0.06 · +22.4%); at 25% cache ($1.25/$0.3125):
-`$0.48 → $0.46` (-$0.02 · -3.7%).
+- **30-step sprint** (proxy removed 1.69M input tokens; 36.2k output
+  untouched):
 
-Ended 3 turns after two back-to-back cleanups — no turns left to earn back the
-rewrite (that's why there's a 6-turn/12-turn cooldown now).
+  | Pricing tier (in / cache read / out) | Input $ | Total (incl. output) |
+  |---|---|---|
+  | Gemini Pro, 10% cache ($2.00 / $0.20 / $12) | $0.96 → **$0.83 (-13.2%)** | $1.39 → **$1.27 (-9.1%)** |
+  | Gemini 2.5 Pro, 10% cache ($1.25 / $0.125 / $10) | $0.60 → **$0.52 (-13.2%)** | $0.96 → **$0.88 (-8.2%)** |
+  | Gemini 2.5 Pro, 25% cache ($1.25 / $0.3125 / $10) | $1.17 → **$0.75 (-35.8%)** | $1.53 → **$1.11 (-27.3%)** |
 
-**55-turn human-paced Gemini trace** (natural pauses): **~53% net input-$
-saved**, 9/9 cleanups free during pauses, 0 cache breaks.
+- **15-step burst (pre-cooldown):** input $ at 10% cache went `$0.44 → $0.53`
+  (+$0.10 · **+22.4% more**) at $2/$0.20, `$0.27 → $0.33` (+$0.06) at
+  $1.25/$0.125, and `$0.48 → $0.46` (-3.7%) at 25% cache. Ended 3 turns after
+  two back-to-back cleanups — no turns left to earn back the rewrite (now
+  guarded by the 6-turn/12-turn cooldown).
 
-### B. Repeatable synthetic benchmarks (run them locally to verify)
+**3. Real 55-turn human-paced Gemini trace** (replay estimate with natural
+pauses): **~53% net input-$ saved**, 9/9 cleanups free when the cloud cache
+expired during pauses, 0 cache breaks.
+
+### C. Repeatable synthetic benchmarks (run locally)
 
 ```bash
 npm run gen && npm run bench   # single-block compression on 9 seeded fixtures
@@ -151,16 +162,13 @@ npm run gen && npm run bench   # single-block compression on 9 seeded fixtures
 npm run eval:v2   # 41-turn seeded session, natural >5-min pauses, heavy tool output
 ```
 
-This replay measures net input-*dollar* saved: **79%–81%** on cloud
-(Anthropic/Gemini/OpenAI), **66.6%** on persistent-cache providers (DeepSeek),
-**90.4%** on local models (Qwen), with **0 warm cache breaks**.
+Net input-*dollar* saved: **79%–81%** on cloud (Anthropic/Gemini/OpenAI),
+**66.6%** on persistent-cache providers (DeepSeek), **90.4%** on local models
+(Qwen), with **0 warm cache breaks**. Synthetic scores higher than a nonstop
+prose sprint because pauses let cleanups ride free cache expiries, heavy
+JSON/logs shrink far more than prose, and output tokens are never touched.
 
-Why synthetic scores higher than a nonstop prose sprint: (1) human pauses let
-cleanups happen for free while cloud caches expire, (2) heavy logs and JSON
-shrink far more than plain prose, and (3) output tokens are never touched by
-an input proxy — so savings are capped by how compressible the input is.
-
-Anyone can replay a real DeepSeek Harness session:
+Replay a real DeepSeek Harness session:
 
 ```bash
 npm run eval:v2 -- --trace <session.v4.jsonl.zstd>
