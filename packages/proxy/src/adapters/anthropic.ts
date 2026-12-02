@@ -352,10 +352,25 @@ function patchAnthropicContent(wire: Record<string, unknown>, cm: CanonicalMessa
         }
       }
       rebuilt.push(b);
+    } else if (type === "thinking" || type === "redacted_thinking") {
+      // Phase B rebase may mark a thinking/redacted_thinking block `dropped`
+      // (its Anthropic prefix binding was invalidated by an earlier-message
+      // mutation). Omit it, but keep `pi` advancing so the canonical part
+      // index stays 1-to-1 with the remaining wire blocks. Non-dropped blocks
+      // re-emit verbatim (signature + data byte-for-byte).
+      if (cp && cp.kind === "thinking" && cp.dropped === true) {
+        changed = true;
+      } else {
+        rebuilt.push(b);
+      }
     } else {
       rebuilt.push(b);
     }
     pi++;
+  }
+  if (changed && rebuilt.length === 0) {
+    // Anthropic rejects an empty content array; send a blank text block.
+    rebuilt.push({ type: "text", text: " " });
   }
   if (changed) wire.content = rebuilt;
   return changed;

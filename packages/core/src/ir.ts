@@ -102,6 +102,14 @@ export interface ThinkingPart {
   text?: string;
   signature?: string;
   redacted?: boolean;
+  /**
+   * Set by Phase B when a rebase mutates an earlier message, invalidating the
+   * Anthropic cryptographic prefix binding of this thinking block. The block
+   * is then omitted on encode (the part slot stays intact so canonical `pi`
+   * indices never desync) and contributes 0 tokens to accounting. Gemini
+   * `thoughtSignature` is part-local and is never dropped.
+   */
+  dropped?: boolean;
   /** Exact wire representation for lossless encode. */
   rawWire: unknown;
 }

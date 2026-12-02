@@ -58,6 +58,8 @@ export interface SessionEpochState {
   lastReminderByKey: Map<string, { partRef: PartRef; body: string }>;
   anthropicBreakpointIndex?: number;
   everMutated: boolean;
+  /** Turn number (1-indexed) of the last eq2-warm rebase; -Infinity = never. */
+  lastWarmRebaseTurn: number;
 }
 
 export interface LifecycleOutput {
@@ -112,7 +114,7 @@ export function partTokens(part: CanonicalPart): number {
     case "image":
       return estimateImageTokens((part.base64?.length ?? 0) * 0.75, part.width, part.height);
     case "thinking":
-      return estimateTokens(part.text ?? "");
+      return part.dropped === true ? 0 : estimateTokens(part.text ?? "");
     default:
       return 0;
   }
@@ -284,6 +286,7 @@ export class LifecycleEngine {
       mutatedPaths: new Map(),
       lastReminderByKey: new Map(),
       everMutated: false,
+      lastWarmRebaseTurn: -Infinity,
     };
     this.sessions.set(sessionKey, s);
     while (this.sessions.size > SESSION_LRU_CAPACITY) {
@@ -339,6 +342,7 @@ export class LifecycleEngine {
       localIdleRebaseSec: config.local.idleRebaseSec,
       minReclaimTokens: config.rebase.minReclaimTokens,
       evictionCounts: plan.evictionCounts,
+      turnsSinceLastWarmRebase: turn - session.lastWarmRebaseTurn,
     };
     const decision = cacheModel.decideRebase(rebasePlan);
 
@@ -348,6 +352,7 @@ export class LifecycleEngine {
     let rebaseReclaimed = 0;
     let evictionCounts = emptyCounts();
     let ccrStored = 0;
+    let firstEvictedMsgIdx = Infinity;
     if (decision.shouldRebase && plan.reclaimableTokens >= config.rebase.minReclaimTokens && plan.candidates.length > 0) {
       const res = await this.applyEvictions(plan.candidates, frozen, session, turn);
       ccrStored += res.ccrStored;
@@ -357,6 +362,10 @@ export class LifecycleEngine {
       if (res.applied) {
         session.epochId++;
         this.rebases++;
+        if (decision.reason === "eq2-warm") {
+          session.lastWarmRebaseTurn = turn;
+        }
+        firstEvictedMsgIdx = res.firstEvictedMsgIdx;
       }
     }
 
@@ -374,6 +383,18 @@ export class LifecycleEngine {
       newBornTurns.push(turn);
       replaced += born.replaced;
       ccrStored += born.ccrStored;
+    }
+
+    // Anthropic binds every thinking/redacted_thinking signature to the exact
+    // prefix before it. A rebase mutating an earlier message invalidates every
+    // thinking block after it — including the previous turn's assistant
+    // response that arrives in THIS turn's tail (just past matchedFrozenLen),
+    // because its signature was computed over the pre-rebase prefix. Drop them
+    // here on the full outbound (frozen + tail) so the adapter omits them on
+    // encode; part slots stay intact so canonical `pi` indices never desync.
+    // Gemini thinking is part-local and never dropped (gated on protocol).
+    if (rebaseTriggered && request.protocol === "anthropic-messages" && firstEvictedMsgIdx < Infinity) {
+      this.dropThinkingAfterRebase(outbound, firstEvictedMsgIdx);
     }
 
     // 5. Freeze + update session.
@@ -575,6 +596,7 @@ export class LifecycleEngine {
           const after = estimateTokens(stubImg(PH, part.mimeType, imageDims(part), bornTurn));
           push({
             classId: 1,
+            messageIndex: i,
             before,
             after,
             apply: async (frozen) => {
@@ -595,6 +617,7 @@ export class LifecycleEngine {
               const after = estimateTokens(stubImg(PH, att.mimeType, imageDims(att), bornTurn));
               push({
                 classId: 1,
+                messageIndex: i,
                 before,
                 after,
                 apply: async (frozen) => {
@@ -624,6 +647,7 @@ export class LifecycleEngine {
               const after = estimateTokens(stubSuperseded(PH, filePath, reason, lastRead && lastRead.turnBorn > bornTurn ? lastRead.turnBorn : (mutatedTurn ?? bornTurn)));
               push({
                 classId: 2,
+                messageIndex: i,
                 before,
                 after,
                 apply: async (frozen) => {
@@ -644,6 +668,7 @@ export class LifecycleEngine {
             const after = estimateTokens(`${digest}\n${stubAged(PH, before, estimateTokens(digest), bornTurn)}`);
             push({
               classId: 4,
+              messageIndex: i,
               before,
               after,
               apply: async (frozen) => {
@@ -667,6 +692,7 @@ export class LifecycleEngine {
               const after = estimateTokens(foldedRaw);
               push({
                 classId: 3,
+                messageIndex: i,
                 before,
                 after,
                 apply: async (frozen) => {
@@ -701,6 +727,7 @@ export class LifecycleEngine {
               const after = estimateTokens(stubReminder(PH, rem.key, latest.partRef.turnBorn));
               push({
                 classId: 5,
+                messageIndex: i,
                 before,
                 after,
                 apply: async (frozen) => {
@@ -792,15 +819,17 @@ export class LifecycleEngine {
     frozen: CanonicalMessage[],
     _session: SessionEpochState,
     _turn: number
-  ): Promise<{ applied: boolean; ccrStored: number; evictionCounts: EvictionCounts; reclaimed: number }> {
+  ): Promise<{ applied: boolean; ccrStored: number; evictionCounts: EvictionCounts; reclaimed: number; firstEvictedMsgIdx: number }> {
     const counts = emptyCounts();
     let ccrStored = 0;
     let reclaimed = 0;
     let applied = false;
+    let firstEvictedMsgIdx = Infinity;
     for (const c of candidates) {
       const ok = await c.apply(frozen).catch(() => false);
       if (ok) {
         applied = true;
+        if (c.messageIndex < firstEvictedMsgIdx) firstEvictedMsgIdx = c.messageIndex;
         ccrStored += 1;
         reclaimed += Math.max(0, c.before - c.after);
         switch (c.classId) {
@@ -812,7 +841,28 @@ export class LifecycleEngine {
         }
       }
     }
-    return { applied, ccrStored, evictionCounts: counts, reclaimed };
+    return { applied, ccrStored, evictionCounts: counts, reclaimed, firstEvictedMsgIdx };
+  }
+
+  /**
+   * Anthropic thinking / redacted_thinking blocks are cryptographically bound
+   * to the exact content before them. A Phase B rebase that mutates message
+   * `firstEvictedMsgIdx` invalidates every thinking block in messages after
+   * that index. Mark them `dropped` so the adapter omits them on encode; the
+   * part slot stays intact so canonical `pi` indices never desync from
+   * `wire.content`. This runs before `session.frozen` is frozen, so every
+   * subsequent warm turn replays the exact same `dropped` flags (I2).
+   */
+  private dropThinkingAfterRebase(messages: CanonicalMessage[], firstEvictedMsgIdx: number): void {
+    for (let m = firstEvictedMsgIdx + 1; m < messages.length; m++) {
+      const parts = messages[m].parts;
+      for (let pi = 0; pi < parts.length; pi++) {
+        const part = parts[pi];
+        if (part.kind === "thinking" && part.dropped !== true) {
+          parts[pi] = { ...part, dropped: true };
+        }
+      }
+    }
   }
 
   private computeBreakpoint(session: SessionEpochState, outboundLen: number, rebased: boolean): number | undefined {
@@ -826,6 +876,7 @@ export class LifecycleEngine {
 
 interface Candidate {
   classId: 1 | 2 | 3 | 4 | 5;
+  messageIndex: number;
   before: number;
   after: number;
   apply: (frozen: CanonicalMessage[]) => Promise<boolean>;

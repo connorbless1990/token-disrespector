@@ -71,6 +71,8 @@ export interface RebasePlan {
   readonly localIdleRebaseSec: number;
   readonly minReclaimTokens: number;
   readonly evictionCounts: EvictionCounts;
+  /** Turns since the last eq2-warm rebase (Infinity when never / unknown). */
+  readonly turnsSinceLastWarmRebase?: number;
 }
 
 export type ConfiguredProfile = CacheProfile | "auto";
@@ -79,6 +81,14 @@ const SHORT_TTL_DEFAULT = 240; // 4-minute prior (refined online)
 const EQ2_SAFETY = 1.5;
 const SHORT_TTL_R = 25;
 const PERSISTENT_R = 35;
+
+/**
+ * Minimum turns between two eq2-warm rebases. Guards against back-to-back
+ * warm cache busts (live Gemini 4 Neon paid two warm-bust penalties 2 turns
+ * apart). Cold-window / context-ceiling / model-change / client-compaction
+ * rebases are NOT gated.
+ */
+export const WARM_REBASE_COOLDOWN_TURNS = 6;
 
 /** (c, w) priors by provider family (implicit prefix caches: w = 1.0). */
 function priors(provider: ProviderKind, model: string): { c: number; w: number } {
@@ -247,7 +257,7 @@ export class CacheModel {
       if (coldWindow) {
         reason = "cold-window";
         shouldRebase = b >= min;
-      } else if (eq2Gate(c, b, r, EQ2_SAFETY, w, sAfter)) {
+      } else if (eq2Gate(c, b, r, EQ2_SAFETY, w, sAfter) && (plan.turnsSinceLastWarmRebase ?? Infinity) >= WARM_REBASE_COOLDOWN_TURNS) {
         reason = "eq2-warm";
         shouldRebase = b >= min;
       }

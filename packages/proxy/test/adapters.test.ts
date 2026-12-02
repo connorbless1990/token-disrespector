@@ -606,6 +606,158 @@ test("Anthropic: a bare string system is not promoted when tools exist", () => {
 });
 
 // ---------------------------------------------------------------------------
+// Fix 1 — Anthropic thinking / redacted_thinking prefix-binding invalidation
+// ---------------------------------------------------------------------------
+
+test("Anthropic encode: dropped thinking/redacted_thinking blocks are omitted; empty content gets a blank text", () => {
+  const fixture = {
+    model: "claude-test",
+    messages: [
+      { role: "assistant", content: [
+        { type: "thinking", thinking: "keep me", signature: "sig-keep" },
+        { type: "redacted_thinking", data: "==" },
+      ]},
+    ],
+  } as unknown as Record<string, unknown>;
+
+  // Non-dropped: both blocks round-trip verbatim.
+  const body1 = JSON.parse(JSON.stringify(fixture)) as Record<string, unknown>;
+  const req1 = anthropicAdapter.decode(body1, ctx(anthropicAdapter, "/v1/messages"))!;
+  assert.equal(req1.messages[0].parts[0].kind, "thinking");
+  assert.equal(req1.messages[0].parts[1].kind, "thinking");
+  const enc1 = anthropicAdapter.encode(req1, body1);
+  assert.equal(enc1.changed, false, "non-dropped thinking blocks round-trip unchanged");
+  const c1 = (enc1.body.messages as Record<string, unknown>[])[0].content as Record<string, unknown>[];
+  assert.deepEqual(c1[0], { type: "thinking", thinking: "keep me", signature: "sig-keep" });
+  assert.deepEqual(c1[1], { type: "redacted_thinking", data: "==" });
+
+  // Drop only the thinking block; the redacted_thinking block survives verbatim.
+  const body2 = JSON.parse(JSON.stringify(fixture)) as Record<string, unknown>;
+  const req2 = anthropicAdapter.decode(body2, ctx(anthropicAdapter, "/v1/messages"))!;
+  (req2.messages[0].parts[0] as { dropped?: boolean }).dropped = true;
+  const enc2 = anthropicAdapter.encode(req2, body2);
+  assert.equal(enc2.changed, true);
+  const c2 = (enc2.body.messages as Record<string, unknown>[])[0].content as Record<string, unknown>[];
+  assert.equal(c2.length, 1, "dropped thinking omitted");
+  assert.deepEqual(c2[0], { type: "redacted_thinking", data: "==" });
+
+  // Drop both blocks → empty content becomes a blank text block.
+  const body3 = JSON.parse(JSON.stringify(fixture)) as Record<string, unknown>;
+  const req3 = anthropicAdapter.decode(body3, ctx(anthropicAdapter, "/v1/messages"))!;
+  (req3.messages[0].parts[0] as { dropped?: boolean }).dropped = true;
+  (req3.messages[0].parts[1] as { dropped?: boolean }).dropped = true;
+  const enc3 = anthropicAdapter.encode(req3, body3);
+  assert.equal(enc3.changed, true);
+  const c3 = (enc3.body.messages as Record<string, unknown>[])[0].content as Record<string, unknown>[];
+  assert.deepEqual(c3, [{ type: "text", text: " " }], "empty content gets a blank text block");
+});
+
+test("Anthropic end-to-end: Phase B rebase drops invalidated thinking, warm turns replay identically, new thinking survives", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "tds-anth-e2e-"));
+  const cfg = resolveEngineConfig(
+    {
+      ccr: { enabled: true, dir: join(dir, "cache") },
+      profile: "short-ttl-cloud",
+      rebase: { minReclaimTokens: 0, imageMaxAgeTurns: 2, toolArgMaxAgeTurns: 3, obsMaxAgeTurns: 5 },
+      local: { maxActiveTokens: 28_000, idleRebaseSec: 60 },
+    },
+    {} as NodeJS.ProcessEnv
+  );
+  let clock = 0;
+  const engine = new Engine(cfg, { ccr: new CcrStore({ dir: join(dir, "cache") }), now: () => clock });
+
+  const content1 = "/src/a.ts\n" + "original file content line\n".repeat(300);
+  const content2 = "/src/a.ts\n" + "newer file content line\n".repeat(300);
+
+  const t1 = [
+    { role: "user", content: [{ type: "text", text: "read the file" }] },
+    { role: "assistant", content: [
+      { type: "thinking", thinking: "hmm", signature: "sig-1" },
+      { type: "tool_use", id: "c_read", name: "read", input: { path: "/src/a.ts" } },
+    ]},
+    { role: "user", content: [{ type: "tool_result", tool_use_id: "c_read", content: content1 }] },
+    { role: "assistant", content: [
+      { type: "redacted_thinking", data: "==" },
+      { type: "text", text: "ok" },
+    ]},
+  ];
+  // Turn 2 rebase tail begins at index 4 = matchedFrozenLen. The assistant
+  // response's thinking here was signed over the pre-rebase prefix, so it must
+  // be omitted on encode even though it arrives in this turn's tail (the exact
+  // live Claude Fable 5.2 sequence).
+  const t2 = [
+    ...t1,
+    { role: "assistant", content: [
+      { type: "thinking", thinking: "hmm2", signature: "sig-2" },
+      { type: "tool_use", id: "c_read2", name: "read", input: { path: "/src/a.ts" } },
+    ]},
+    { role: "user", content: [{ type: "tool_result", tool_use_id: "c_read2", content: content2 }] },
+  ];
+  // Turn 3 — non-rebase: this brand-new thinking block is signed over the
+  // post-rebase prefix and must survive verbatim.
+  const t3 = [
+    ...t2,
+    { role: "assistant", content: [
+      { type: "thinking", thinking: "new", signature: "sig-3" },
+      { type: "text", text: "all good" },
+    ]},
+  ];
+
+  const decodeCtx = (receivedAtMs: number): DecodeContext => ({
+    path: "/v1/messages",
+    upstreamHost: "api.anthropic.com",
+    match: anthropicAdapter.match("POST", "/v1/messages")!,
+    receivedAtMs,
+  });
+
+  const run = async (wireMessages: unknown[], receivedAtMs: number) => {
+    const body = JSON.parse(JSON.stringify({ model: "claude-test", max_tokens: 1024, messages: wireMessages })) as Record<string, unknown>;
+    const req = anthropicAdapter.decode(body, decodeCtx(receivedAtMs))!;
+    const out = await engine.process(req);
+    const enc = anthropicAdapter.encode(out.request, body);
+    return { out, body: enc.body };
+  };
+
+  const blockTypes = (m: Record<string, unknown>): string[] =>
+    (Array.isArray(m.content) ? m.content : []).map((b) =>
+      b && typeof b === "object" ? (b as Record<string, unknown>).type as string : "?"
+    );
+
+  try {
+    clock = 0;
+    await run(t1, 0); // turn 1
+    clock += 300_000; // cold window
+    const r2 = await run(t2, clock); // turn 2 — rebase
+    assert.equal(r2.out.rebaseTriggered, true, "superseded read must trigger a rebase");
+    const b2 = r2.body.messages as Record<string, unknown>[];
+
+    // m1 thinking preserved (before firstEvictedMsgIdx).
+    assert.deepEqual((b2[1].content as Record<string, unknown>[])[0], { type: "thinking", thinking: "hmm", signature: "sig-1" });
+    // m3 redacted_thinking dropped; the text block survives.
+    assert.deepEqual(blockTypes(b2[3]), ["text"], "redacted_thinking after the evicted message is omitted");
+    // m4 is the previous assistant response in the rebase-turn tail: its
+    // thinking (signed over the pre-rebase prefix) is omitted, tool_use kept.
+    assert.deepEqual(blockTypes(b2[4]), ["tool_use"], "assistant thinking in the rebase turn's tail is omitted");
+
+    // Turn 3 — non-rebase: the prefix replays the same thinking/omission shape
+    // (zero drift), and a brand-new thinking block (index 6) survives verbatim.
+    clock += 1000;
+    const r3 = await run(t3, clock);
+    assert.equal(r3.out.rebaseTriggered, false, "warm turn does not rebase");
+    const b3 = r3.body.messages as Record<string, unknown>[];
+    assert.deepEqual((b3[1].content as Record<string, unknown>[])[0], { type: "thinking", thinking: "hmm", signature: "sig-1" });
+    assert.deepEqual(blockTypes(b3[3]), ["text"], "warm turn replays the same dropped redacted_thinking");
+    assert.deepEqual(blockTypes(b3[4]), ["tool_use"], "warm turn replays the same dropped tail thinking");
+    assert.deepEqual((b3[6].content as Record<string, unknown>[])[0], { type: "thinking", thinking: "new", signature: "sig-3" }, "brand-new thinking on a non-rebase turn survives verbatim");
+    assert.deepEqual(blockTypes(b3[1]), blockTypes(b2[1]));
+    assert.deepEqual(blockTypes(b3[3]), blockTypes(b2[3]));
+    assert.deepEqual(blockTypes(b3[4]), blockTypes(b2[4]));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// ---------------------------------------------------------------------------
 // Gemini id-less parallel tool calls (Bug 1) + {output|result|error} unwrap (Bug 2)
 // ---------------------------------------------------------------------------
 

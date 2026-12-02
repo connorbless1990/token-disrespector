@@ -243,3 +243,66 @@ test("modelChanged resets rebase (gated by min reclaim)", () => {
   const d2 = cm.decideRebase(plan({ modelChanged: true, reclaimableTokens: 100, activeTokensBefore: 50_000, activeTokensAfter: 49_900 }));
   assert.equal(d2.shouldRebase, false);
 });
+
+// ---------------------------------------------------------------------------
+// Warm-rebase cooldown (live Gemini 4 Neon back-to-back bust guard)
+// ---------------------------------------------------------------------------
+
+test("eq2-warm: suppressed within the warm-rebase cooldown and allowed once it expires", () => {
+  const cm = new CacheModel();
+  const warm = {
+    idleSec: 10,
+    reclaimableTokens: 30_000,
+    activeTokensBefore: 50_000,
+    activeTokensAfter: 20_000,
+  };
+  // Within cooldown (turns 0..5 since the last warm rebase) → suppressed.
+  assert.equal(cm.decideRebase(plan({ ...warm, turnsSinceLastWarmRebase: 0 })).shouldRebase, false);
+  assert.equal(cm.decideRebase(plan({ ...warm, turnsSinceLastWarmRebase: 1 })).shouldRebase, false);
+  assert.equal(cm.decideRebase(plan({ ...warm, turnsSinceLastWarmRebase: 5 })).shouldRebase, false);
+  // At the cooldown boundary and beyond → allowed again.
+  const at = cm.decideRebase(plan({ ...warm, turnsSinceLastWarmRebase: 6 }));
+  assert.equal(at.shouldRebase, true);
+  assert.equal(at.reason, "eq2-warm");
+  assert.equal(cm.decideRebase(plan({ ...warm, turnsSinceLastWarmRebase: 10 })).reason, "eq2-warm");
+  // Default (field omitted ⇒ Infinity) keeps the pre-existing behavior.
+  assert.equal(cm.decideRebase(plan({ ...warm })).reason, "eq2-warm");
+});
+
+test("eq2-warm cooldown also gates the persistent-cache Eq.2 path", () => {
+  const cm = new CacheModel();
+  const warm = {
+    profile: "persistent-cache",
+    provider: "deepseek",
+    model: "deepseek-reasoner",
+    idleSec: 10,
+    reclaimableTokens: 60_000,
+    activeTokensBefore: 80_000,
+    activeTokensAfter: 20_000,
+  } as const;
+  assert.equal(cm.decideRebase(plan({ ...warm, turnsSinceLastWarmRebase: 5 })).shouldRebase, false);
+  const at = cm.decideRebase(plan({ ...warm, turnsSinceLastWarmRebase: 6 }));
+  assert.equal(at.shouldRebase, true);
+  assert.equal(at.reason, "eq2-warm");
+});
+
+test("warm-rebase cooldown does not gate cold-window or context-ceiling rebases", () => {
+  const cm = new CacheModel();
+  // Cold-window still fires inside the cooldown.
+  const cold = cm.decideRebase(plan({ idleSec: 300, reclaimableTokens: 5_000, activeTokensBefore: 50_000, activeTokensAfter: 45_000, turnsSinceLastWarmRebase: 0 }));
+  assert.equal(cold.shouldRebase, true);
+  assert.equal(cold.reason, "cold-window");
+  // Context-ceiling (local-compute) still fires inside the cooldown.
+  const ceil = cm.decideRebase(plan({
+    profile: "local-compute",
+    provider: "local",
+    model: "llama3",
+    activeTokensBefore: 30_000,
+    activeTokensAfter: 12_000,
+    reclaimableTokens: 18_000,
+    maxActiveTokens: 28_000,
+    turnsSinceLastWarmRebase: 0,
+  }));
+  assert.equal(ceil.shouldRebase, true);
+  assert.equal(ceil.reason, "local-context-ceiling");
+});

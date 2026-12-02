@@ -44,6 +44,9 @@ function toolCall(index: number, id: string, name: string, argsObj: Record<strin
 function img(index: number, base64: string, mimeType = "image/png"): CanonicalMessage {
   return { index, role: "user", parts: [part({ kind: "image", mimeType, base64, rawWire: {} })] };
 }
+function thinking(index: number, signature: string, text = "reasoning"): CanonicalMessage {
+  return { index, role: "assistant", parts: [part({ kind: "thinking", text, signature, redacted: false, rawWire: {} })] };
+}
 
 function mkReq(messages: CanonicalMessage[], opts: Partial<CanonicalRequest> = {}): CanonicalRequest {
   return {
@@ -509,4 +512,92 @@ test("fingerprintMessage is stable across a deep copy", () => {
   const m = txt("user", "hello", 0);
   const copy = JSON.parse(JSON.stringify(m)) as CanonicalMessage;
   assert.equal(fingerprintMessage(m), fingerprintMessage(copy));
+});
+
+// ---------------------------------------------------------------------------
+// Fix 1 — Anthropic thinking prefix-binding invalidation on Phase B rebase
+// ---------------------------------------------------------------------------
+
+test("anthropic Phase B rebase drops thinking in the frozen prefix AND the rebase-turn tail; next-turn thinking survives", async () => {
+  const h = makeHarness();
+  try {
+    const content1 = "/src/a.ts\n" + "original file content line\n".repeat(300);
+    const content2 = "/src/a.ts\n" + "newer file content line\n".repeat(300);
+
+    // Turn 1 — frozen prefix. m2 is the read that will be superseded.
+    // m1 thinking is BEFORE the evicted message (must survive); m3 thinking is
+    // AFTER the evicted message inside the frozen prefix (must drop).
+    const m0 = txt("user", "read the file", 0);
+    const m1 = thinking(1, "sig-1");
+    const m2 = toolResult(2, "c_read", content1, "read");
+    const m3 = thinking(3, "sig-2");
+    const m4 = txt("user", "ok done", 4);
+    await h.process([m0, m1, m2, m3, m4]); // turn 1
+
+    h.tick(300_000); // cold window
+
+    // Turn 2 — rebase. matchedFrozenLen = 5, so the tail begins at index 5.
+    // m5 is the previous turn's assistant response whose thinking was signed
+    // over the pre-rebase prefix → it must be dropped even though it arrives
+    // in the rebase turn's tail (the exact live Claude Fable 5.2 sequence).
+    const m5 = thinking(5, "sig-3"); // assistant thinking immediately after matchedFrozenLen
+    const m6 = txt("user", "read again", 6);
+    const m7 = toolResult(7, "c_read2", content2, "read");
+    const r2 = await h.process([m0, m1, m2, m3, m4, m5, m6, m7]);
+
+    assert.equal(r2.rebaseTriggered, true, "superseded re-read must trigger an atomic rebase");
+    assert.ok(r2.evictionCounts.supersededReads >= 1, "the earlier read is superseded");
+
+    // m1 thinking (index 1 < firstEvictedMsgIdx 2) is NOT dropped.
+    assert.equal(r2.request.messages[1].parts[0].kind, "thinking");
+    assert.equal((r2.request.messages[1].parts[0] as { dropped?: boolean }).dropped, undefined, "thinking before the evicted message stays intact");
+    // m3 thinking (frozen prefix, index 3 > 2) IS dropped.
+    assert.equal(r2.request.messages[3].parts[0].kind, "thinking");
+    assert.equal((r2.request.messages[3].parts[0] as { dropped?: boolean }).dropped, true, "thinking after the evicted message in the frozen prefix is dropped");
+    // m5 thinking (rebase-turn tail, index 5 > 2) IS dropped.
+    assert.equal(r2.request.messages[5].parts[0].kind, "thinking");
+    assert.equal((r2.request.messages[5].parts[0] as { dropped?: boolean }).dropped, true, "assistant thinking in the rebase turn's tail is dropped");
+
+    // Turn 3 — non-rebase: a brand-new thinking block survives untouched, and
+    // the previously-dropped flags replay identically.
+    h.tick(1000);
+    const m8 = thinking(8, "sig-4");
+    const r3 = await h.process([m0, m1, m2, m3, m4, m5, m6, m7, m8]);
+    assert.equal(r3.rebaseTriggered, false, "warm turn does not rebase");
+    assert.equal(r3.request.messages[8].parts[0].kind, "thinking");
+    assert.equal((r3.request.messages[8].parts[0] as { dropped?: boolean }).dropped, undefined, "a brand-new thinking block on a non-rebase turn survives untouched");
+    assert.equal((r3.request.messages[5].parts[0] as { dropped?: boolean }).dropped, true, "the dropped tail-thinking flag replays identically");
+  } finally {
+    h.cleanup();
+  }
+});
+
+test("gemini-generate thinking parts are never dropped on a Phase B rebase", async () => {
+  const h = makeHarness();
+  try {
+    const content1 = "/src/a.ts\n" + "original file content line\n".repeat(300);
+    const content2 = "/src/a.ts\n" + "newer file content line\n".repeat(300);
+    const m0 = txt("user", "read the file", 0);
+    const m1 = thinking(1, "sig-1");
+    const m2 = toolResult(2, "c_read", content1, "read");
+    const m3 = thinking(3, "sig-2"); // would be dropped on Anthropic; must stay on Gemini
+    const m4 = txt("user", "ok done", 4);
+
+    await h.process([m0, m1, m2, m3, m4]); // turn 1
+    h.tick(300_000); // cold window
+
+    const m5 = txt("user", "read again", 5);
+    const m6 = thinking(6, "sig-3");
+    const m7 = toolResult(7, "c_read2", content2, "read");
+    const r2 = await h.process(
+      [m0, m1, m2, m3, m4, m5, m6, m7],
+      { protocol: "gemini-generate", provider: "gemini", upstreamHost: "generativelanguage.googleapis.com" }
+    );
+
+    assert.equal(r2.rebaseTriggered, true, "superseded re-read must trigger an atomic rebase");
+    assert.equal(r2.request.messages[3].parts[0].kind, "thinking");
+    assert.equal((r2.request.messages[3].parts[0] as { dropped?: boolean }).dropped, undefined, "Gemini thinking is part-local and never dropped");
+  } finally {
+    h.cleanup();
+  }
 });
