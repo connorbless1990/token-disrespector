@@ -32,7 +32,7 @@ import {
   pidfileFor,
 } from "../src/copilot.ts";
 import { runDoctor } from "../src/doctor.ts";
-import { runCopilot, parseArgs, copilotPathOverride, cmdCopilot, laneOverride, copilotSpawnArgs } from "../src/index.ts";
+import { runCopilot, parseArgs, copilotPathOverride, cmdCopilot, laneOverride, copilotSpawnArgs, resolveDeferToolsFlag } from "../src/index.ts";
 import { runRetrieve, runSimulate, runStats } from "../src/commands.ts";
 
 const M = "node"; // the mcp command the entry registers
@@ -937,6 +937,54 @@ test("parseArgs: --profile, --max-tokens, and --local-max-tokens wire through", 
   assert.equal(flags.profile, "local-compute");
   assert.equal(flags["max-tokens"], "4000");
   assert.equal(flags["local-max-tokens"], "5000");
+});
+
+test("parseArgs: --defer-tools (boolean) and --hot-tools (string) wire through", () => {
+  const a = parseArgs(["proxy", "--defer-tools"]);
+  assert.equal(a.flags["defer-tools"], true);
+
+  const b = parseArgs(["proxy", "--defer-tools=true", "--hot-tools", "read,bash,glob"]);
+  assert.equal(b.flags["defer-tools"], "true");
+  assert.equal(b.flags["hot-tools"], "read,bash,glob");
+});
+
+test("resolveDeferToolsFlag: omitted flag is undefined (so TDS_DEFER_TOOLS env wins), explicit flag resolves", () => {
+  assert.equal(resolveDeferToolsFlag(undefined), undefined, "omitted flag must NOT clobber TDS_DEFER_TOOLS");
+  assert.equal(resolveDeferToolsFlag(true), true);
+  assert.equal(resolveDeferToolsFlag("on"), true);
+  assert.equal(resolveDeferToolsFlag("1"), true);
+  assert.equal(resolveDeferToolsFlag(false), false);
+  assert.equal(resolveDeferToolsFlag("off"), false);
+});
+
+test("resolveDeferToolsFlag + env: TDS_DEFER_TOOLS=on survives an omitted CLI flag", async () => {
+  // The full chain: omitted flag ⇒ resolveDeferToolsFlag → undefined ⇒
+  // startProxy falls through to the env var (not false).
+  const { startProxy, StatsWriter } = await import("@token-disrespector/proxy");
+  const { createServer } = await import("node:http");
+  const { mkdtempSync, rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const home = mkdtempSync(join(tmpdir(), "tds-cli-defer-env-"));
+  const upstream = createServer((req, res) => { req.resume(); req.on("end", () => { res.writeHead(200, { "content-type": "application/json" }); res.end("{}"); }); });
+  await new Promise<void>((r) => upstream.listen(0, "127.0.0.1", () => r()));
+  const upPort = (upstream.address() as { port: number }).port;
+  const deferTools = resolveDeferToolsFlag(undefined); // what cmdProxy passes when the flag is omitted
+  const proxy = await startProxy({
+    port: 0,
+    env: { TDS_DEFER_TOOLS: "on" },
+    upstreamBase: `http://127.0.0.1:${upPort}`,
+    stats: new StatsWriter(join(home, "stats"), home),
+    deferTools,
+  });
+  try {
+    assert.equal(deferTools, undefined);
+    assert.equal(proxy.deferTools, true, "env TDS_DEFER_TOOLS=on must take effect when the flag is omitted");
+  } finally {
+    await proxy.close();
+    await new Promise<void>((r) => upstream.close(() => r()));
+    rmSync(home, { recursive: true, force: true });
+  }
 });
 
 test("resolveProfile: flag beats TDS_PROFILE env beats default", async () => {

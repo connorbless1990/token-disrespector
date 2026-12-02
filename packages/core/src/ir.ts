@@ -272,6 +272,16 @@ export function fingerprintMessage(msg: CanonicalMessage): string {
  * Used by the Milestone 2 lifecycle engine to map an incoming request to a
  * session without any custom client headers.
  */
-export function deriveSessionKey(systemText: string, firstUserFingerprint: string): string {
-  return sha256Hex((systemText || "∅") + "\x00" + (firstUserFingerprint || "∅")).slice(0, 32);
+export function deriveSessionKey(req: CanonicalRequest): string;
+export function deriveSessionKey(systemText: string, firstUserFingerprint: string): string;
+export function deriveSessionKey(systemTextOrReq: string | CanonicalRequest, firstUserFingerprint?: string): string {
+  if (typeof systemTextOrReq !== "string") {
+    // CanonicalRequest overload — match lifecycle.ts exactly: hash the client
+    // fingerprint of the FIRST user message (falling back to the first message).
+    const fps = systemTextOrReq.messages.map(fingerprintMessage);
+    const firstUserIdx = systemTextOrReq.messages.findIndex((m) => m.role === "user");
+    const firstUserFp = firstUserIdx >= 0 ? fps[firstUserIdx] : (fps[0] ?? "");
+    return deriveSessionKey(systemTextOrReq.systemText, firstUserFp);
+  }
+  return sha256Hex((systemTextOrReq || "∅") + "\x00" + (firstUserFingerprint || "∅")).slice(0, 32);
 }

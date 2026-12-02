@@ -18,7 +18,7 @@ import {
   type ProviderKind,
   type ToolDefinition,
 } from "@token-disrespector/core";
-import type { DecodeContext, EncodedBody, ProtocolAdapter, RouteMatch, UsageExtract, UsageTeeCallbacks, UsageTeeMeta } from "./types.ts";
+import type { DecodeContext, EncodedBody, EncodeOptions, ProtocolAdapter, RouteMatch, UsageExtract, UsageTeeCallbacks, UsageTeeMeta } from "./types.ts";
 import { createUsageTee } from "./sse-usage.ts";
 import { isLocalHost } from "../upstream.ts";
 
@@ -169,7 +169,7 @@ export const openaiAdapter: ProtocolAdapter = {
     };
   },
 
-  encode(req: CanonicalRequest, originalBody: Record<string, unknown>): EncodedBody {
+  encode(req: CanonicalRequest, originalBody: Record<string, unknown>, opts?: EncodeOptions): EncodedBody {
     let changed = false;
     if (req.protocol === "openai-chat") {
       const wireMessages = originalBody.messages;
@@ -181,6 +181,10 @@ export const openaiAdapter: ProtocolAdapter = {
             if (patchChatToolCalls(w as Record<string, unknown>, cm)) changed = true;
           }
         });
+      }
+      if (opts?.toolsMutated === true) {
+        encodeChatTools(req, originalBody);
+        changed = true;
       }
     } else {
       const input = originalBody.input;
@@ -207,6 +211,10 @@ export const openaiAdapter: ProtocolAdapter = {
           }
           if (patchResponsesItem(item, cm)) changed = true;
         }
+      }
+      if (opts?.toolsMutated === true) {
+        encodeResponsesTools(req, originalBody);
+        changed = true;
       }
     }
     return { changed, body: originalBody };
@@ -648,4 +656,58 @@ function restOf(o: Record<string, unknown>, omit: string[]): Record<string, unkn
     if (!omit.includes(k)) out[k] = v;
   }
   return out;
+}
+
+// ---------------------------------------------------------------------------
+// Deferred tool registry encode (Milestone 4): rebuild body.tools from req.tools
+// ---------------------------------------------------------------------------
+
+function isRecord(v: unknown): v is Record<string, unknown> {
+  return !!v && typeof v === "object" && !Array.isArray(v);
+}
+
+/** OpenAI Chat Completions function tool wire shape. */
+function chatToolWire(t: ToolDefinition): unknown {
+  if (isRecord(t.rawWire) && isRecord(t.rawWire.function)) return t.rawWire;
+  return {
+    type: "function",
+    function: {
+      name: t.name,
+      description: t.description ?? "",
+      parameters: t.inputSchema ?? { type: "object", properties: {} },
+    },
+  };
+}
+
+/** OpenAI Responses function tool wire shape. */
+function responsesToolWire(t: ToolDefinition): unknown {
+  if (isRecord(t.rawWire)) return t.rawWire;
+  return {
+    type: "function",
+    name: t.name,
+    description: t.description ?? "",
+    parameters: t.inputSchema ?? { type: "object", properties: {} },
+  };
+}
+
+/** Chat Completions tool entries that are NOT function tools (web_search, file_search, …). */
+function isChatNonFunction(t: unknown): boolean {
+  return isRecord(t) && !isRecord(t.function);
+}
+
+/** Responses tool entries that are NOT function tools (no `name`). */
+function isResponsesNonFunction(t: unknown): boolean {
+  return isRecord(t) && (typeof t.name !== "string" || t.name === "");
+}
+
+function encodeChatTools(req: CanonicalRequest, body: Record<string, unknown>): void {
+  const original = Array.isArray(body.tools) ? body.tools : [];
+  const nonFunction = original.filter(isChatNonFunction);
+  body.tools = [...nonFunction, ...req.tools.map(chatToolWire)];
+}
+
+function encodeResponsesTools(req: CanonicalRequest, body: Record<string, unknown>): void {
+  const original = Array.isArray(body.tools) ? body.tools : [];
+  const nonFunction = original.filter(isResponsesNonFunction);
+  body.tools = [...nonFunction, ...req.tools.map(responsesToolWire)];
 }

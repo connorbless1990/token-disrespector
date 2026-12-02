@@ -96,6 +96,42 @@ export const TOOLS: ToolSpec[] = [
   },
 ];
 
+/**
+ * v2.1 opt-in meta-tool (`--defer-tools` / `TDS_DEFER_TOOLS=on`): load the full
+ * schemas for deferred tools by activating them in the proxy's tool registry.
+ */
+export const TDS_LOAD_TOOLS: ToolSpec = {
+  name: "tds_load_tools",
+  description:
+    "Load full schemas for deferred tools before calling them. When the model " +
+    "needs a tool whose schema was not present in the request (deferred by tds to " +
+    "save tokens), call this with the exact tool names to activate them; it returns " +
+    "each activated tool's full JSON schema as formatted text.",
+  inputSchema: {
+    type: "object",
+    properties: {
+      names: {
+        type: "array",
+        items: { type: "string" },
+        description: "Exact tool names to activate (from the deferred catalog).",
+      },
+    },
+    required: ["names"],
+    additionalProperties: false,
+  },
+};
+
+/**
+ * Tools exposed by `tools/list`. `tds_load_tools` is appended only when the
+ * deferred tool registry is opted in (`TDS_DEFER_TOOLS=on|1|true|yes`), so the
+ * default surface stays exactly `[tds_retrieve, tds_stats]`.
+ */
+export function listTools(env: Record<string, string | undefined> = process.env): ToolSpec[] {
+  const raw = env.TDS_DEFER_TOOLS?.toLowerCase();
+  const on = raw === "on" || raw === "1" || raw === "true" || raw === "yes";
+  return on ? [...TOOLS, TDS_LOAD_TOOLS] : TOOLS;
+}
+
 // NOTE: `code` is a plain property — parameter properties (readonly in a
 // constructor) are not erasable TS and break Node type stripping.
 class JsonRpcError extends Error {
@@ -122,7 +158,7 @@ export async function dispatch(msg: Record<string, unknown>): Promise<unknown> {
     case "notifications/initialized":
       return null; // notification — no response
     case "tools/list":
-      return { tools: TOOLS };
+      return { tools: listTools() };
     case "tools/call": {
       const params = (msg.params ?? {}) as { name?: unknown; arguments?: Record<string, unknown> };
       switch (params.name) {
@@ -130,6 +166,8 @@ export async function dispatch(msg: Record<string, unknown>): Promise<unknown> {
           return handleRetrieve((params.arguments ?? {}) as Record<string, unknown>);
         case "tds_stats":
           return handleStats();
+        case "tds_load_tools":
+          return handleLoadTools((params.arguments ?? {}) as Record<string, unknown>);
         default:
           throw new JsonRpcError(-32602, `unknown tool: ${String(params.name)}`);
       }
@@ -252,6 +290,62 @@ async function handleStats(): Promise<Record<string, unknown>> {
   ];
   for (const [day, d] of [...days.entries()].reverse()) {
     lines.push(`  ${day}: ${d.requests} reqs, ${d.before} → ${d.after} tok, saved ${d.saved}`);
+  }
+  return { content: [{ type: "text", text: lines.join("\n") }] };
+}
+
+/**
+ * v2.1 `tds_load_tools`: activate deferred tools in the running proxy via its
+ * loopback-only control endpoint and return each activated schema as text.
+ * Gracefully reports an unreachable proxy or unknown names (never throws).
+ */
+async function handleLoadTools(args: Record<string, unknown>): Promise<Record<string, unknown>> {
+  const names = Array.isArray(args.names) ? args.names.filter((n): n is string => typeof n === "string") : [];
+  if (names.length === 0) {
+    return { content: [{ type: "text", text: "tds_load_tools: missing required `names` array." }], isError: true };
+  }
+  const proxyUrl = process.env.TDS_PROXY_URL ?? `http://127.0.0.1:${process.env.TDS_PROXY_PORT ?? 18788}`;
+  let res: Response;
+  try {
+    res = await fetch(`${proxyUrl}/_tds/activate-tools`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ names }),
+    });
+  } catch (e) {
+    return {
+      content: [
+        {
+          type: "text",
+          text: `tds_load_tools: proxy unreachable at ${proxyUrl} (${String(e)}). Is \`tds proxy --defer-tools\` running?`,
+        },
+      ],
+      isError: true,
+    };
+  }
+  if (!res.ok) {
+    return { content: [{ type: "text", text: `tds_load_tools: activate-tools returned HTTP ${res.status}.` }], isError: true };
+  }
+  let payload: Record<string, unknown>;
+  try {
+    payload = (await res.json()) as Record<string, unknown>;
+  } catch {
+    return { content: [{ type: "text", text: "tds_load_tools: proxy returned an invalid response." }], isError: true };
+  }
+  const activated = Array.isArray(payload.activated) ? (payload.activated as string[]) : [];
+  const schemas = (payload.schemas ?? {}) as Record<string, unknown>;
+  const lines: string[] = [];
+  if (activated.length > 0) {
+    lines.push(`Activated deferred tools: ${activated.join(", ")}`);
+    lines.push("");
+  }
+  for (const [name, schema] of Object.entries(schemas)) {
+    lines.push(`### ${name}`);
+    lines.push(typeof schema === "string" ? schema : JSON.stringify(schema, null, 2));
+    lines.push("");
+  }
+  if (activated.length === 0) {
+    lines.push("No tools were newly activated (names may be unknown, hot, or already active).");
   }
   return { content: [{ type: "text", text: lines.join("\n") }] };
 }

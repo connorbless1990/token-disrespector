@@ -15,7 +15,7 @@ import {
   type CanonicalRequest,
   type ToolDefinition,
 } from "@token-disrespector/core";
-import type { DecodeContext, EncodedBody, ProtocolAdapter, RouteMatch, UsageExtract, UsageTeeCallbacks, UsageTeeMeta } from "./types.ts";
+import type { DecodeContext, EncodedBody, EncodeOptions, ProtocolAdapter, RouteMatch, UsageExtract, UsageTeeCallbacks, UsageTeeMeta } from "./types.ts";
 import { createUsageTee } from "./sse-usage.ts";
 
 const GEMINI_ROUTE_RE = /^\/(v1(?:beta|alpha)?)\/models\/([^/:]+):(generateContent|streamGenerateContent)$/;
@@ -64,7 +64,7 @@ export const geminiAdapter: ProtocolAdapter = {
     };
   },
 
-  encode(req: CanonicalRequest, originalBody: Record<string, unknown>): EncodedBody {
+  encode(req: CanonicalRequest, originalBody: Record<string, unknown>, opts?: EncodeOptions): EncodedBody {
     let changed = false;
     const wireContents = originalBody.contents;
     if (Array.isArray(wireContents)) {
@@ -74,6 +74,10 @@ export const geminiAdapter: ProtocolAdapter = {
           if (patchGeminiParts(wc as Record<string, unknown>, cm)) changed = true;
         }
       });
+    }
+    if (opts?.toolsMutated === true) {
+      encodeGeminiTools(req, originalBody);
+      changed = true;
     }
     return { changed, body: originalBody };
   },
@@ -302,4 +306,33 @@ function patchGeminiParts(wc: Record<string, unknown>, cm: CanonicalMessage): bo
   }
   if (changed) wc.parts = rebuilt;
   return changed;
+}
+
+// ---------------------------------------------------------------------------
+// Deferred tool registry encode (Milestone 4): rebuild functionDeclarations
+// ---------------------------------------------------------------------------
+
+function isRecord(v: unknown): v is Record<string, unknown> {
+  return !!v && typeof v === "object" && !Array.isArray(v);
+}
+
+/** Gemini functionDeclaration wire shape: `{ name, description, parameters }`. */
+function geminiToolWire(t: ToolDefinition): unknown {
+  if (isRecord(t.rawWire)) return t.rawWire;
+  return {
+    name: t.name,
+    description: t.description ?? "",
+    parameters: t.inputSchema ?? { type: "object", properties: {} },
+  };
+}
+
+/** Gemini tool objects that are NOT functionDeclarations (googleSearch, codeExecution, …). */
+function isGeminiNonFunctionDeclaration(t: unknown): boolean {
+  return isRecord(t) && !Array.isArray(t.functionDeclarations);
+}
+
+function encodeGeminiTools(req: CanonicalRequest, body: Record<string, unknown>): void {
+  const original = Array.isArray(body.tools) ? body.tools : [];
+  const nonFunction = original.filter(isGeminiNonFunctionDeclaration);
+  body.tools = [...nonFunction, { functionDeclarations: req.tools.map(geminiToolWire) }];
 }

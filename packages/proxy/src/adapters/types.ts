@@ -31,6 +31,16 @@ export interface EncodedBody {
 }
 
 /**
+ * Options controlling how an adapter encodes a `CanonicalRequest` back onto
+ * the original wire body. `toolsMutated` is set by the v2.1 deferred tool
+ * registry (`--defer-tools`) when `req.tools` was rewritten and the wire
+ * `body.tools` must be rebuilt accordingly.
+ */
+export interface EncodeOptions {
+  readonly toolsMutated?: boolean;
+}
+
+/**
  * Token-only usage extraction (before timing is attached by the tee). Each
  * field is concrete; 0 means "not reported". The tee merges partial extracts
  * across SSE events and computes the Anthropic input-token total.
@@ -60,7 +70,7 @@ export interface ProtocolAdapter {
   readonly name: string;
   match(method: string, path: string): RouteMatch | null;
   decode(body: Record<string, unknown>, ctx: DecodeContext): CanonicalRequest | null;
-  encode(req: CanonicalRequest, originalBody: Record<string, unknown>): EncodedBody;
+  encode(req: CanonicalRequest, originalBody: Record<string, unknown>, opts?: EncodeOptions): EncodedBody;
   /**
    * Create a zero-buffering tap over the upstream HTTP response stream.
    * Calls `onUsage` once the final usage chunk (or JSON body) is observed.

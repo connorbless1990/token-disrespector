@@ -18,7 +18,7 @@ import {
   type CanonicalRequest,
   type ToolDefinition,
 } from "@token-disrespector/core";
-import type { DecodeContext, EncodedBody, ProtocolAdapter, RouteMatch, UsageExtract, UsageTeeCallbacks, UsageTeeMeta } from "./types.ts";
+import type { DecodeContext, EncodedBody, EncodeOptions, ProtocolAdapter, RouteMatch, UsageExtract, UsageTeeCallbacks, UsageTeeMeta } from "./types.ts";
 import { createUsageTee } from "./sse-usage.ts";
 
 function num(v: unknown): number {
@@ -62,7 +62,7 @@ export const anthropicAdapter: ProtocolAdapter = {
     };
   },
 
-  encode(req: CanonicalRequest, originalBody: Record<string, unknown>): EncodedBody {
+  encode(req: CanonicalRequest, originalBody: Record<string, unknown>, opts?: EncodeOptions): EncodedBody {
     let changed = false;
     const wireMessages = originalBody.messages;
     if (Array.isArray(wireMessages)) {
@@ -72,6 +72,13 @@ export const anthropicAdapter: ProtocolAdapter = {
           if (patchAnthropicContent(w as Record<string, unknown>, cm)) changed = true;
         }
       });
+    }
+    if (opts?.toolsMutated === true) {
+      // Rebuild `body.tools` FIRST, so the static-prefix cache breakpoint that
+      // `applyAnthropicCacheControl` places lands on the rebuilt tool list (not
+      // on a tool that `encodeAnthropicTools` is about to strip).
+      encodeAnthropicTools(req, originalBody);
+      changed = true;
     }
     if (applyAnthropicCacheControl(req, originalBody)) changed = true;
     return { changed, body: originalBody };
@@ -436,4 +443,38 @@ function applyAnthropicCacheControl(req: CanonicalRequest, body: Record<string, 
     }
   }
   return changed;
+}
+
+// ---------------------------------------------------------------------------
+// Deferred tool registry encode (Milestone 4): rebuild body.tools from req.tools
+// ---------------------------------------------------------------------------
+
+function isRecord(v: unknown): v is Record<string, unknown> {
+  return !!v && typeof v === "object" && !Array.isArray(v);
+}
+
+/** Anthropic function tool wire shape: `{ name, description, input_schema }`. */
+function anthropicToolWire(t: ToolDefinition): unknown {
+  // Shallow-clone so `applyAnthropicCacheControl` can attach `cache_control`
+  // to the rebuilt body WITHOUT mutating the ToolRegistry's cached rawWire
+  // object (which would otherwise accumulate stale markers across turns).
+  if (isRecord(t.rawWire)) return { ...t.rawWire };
+  return {
+    name: t.name,
+    description: t.description ?? "",
+    input_schema: t.inputSchema ?? { type: "object", properties: {} },
+  };
+}
+
+/** Anthropic tool entries that are NOT standard function tools (server tools with `type` and no `input_schema`). */
+function isAnthropicNonStandard(t: unknown): boolean {
+  if (!isRecord(t)) return false;
+  // A standard function tool is `{ name, description?, input_schema }`.
+  return !(typeof t.name === "string" && t.name !== "" && t.input_schema !== undefined);
+}
+
+function encodeAnthropicTools(req: CanonicalRequest, body: Record<string, unknown>): void {
+  const original = Array.isArray(body.tools) ? body.tools : [];
+  const nonStandard = original.filter(isAnthropicNonStandard);
+  body.tools = [...nonStandard, ...req.tools.map(anthropicToolWire)];
 }

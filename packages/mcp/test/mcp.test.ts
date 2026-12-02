@@ -12,8 +12,10 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { CcrStore } from "@token-disrespector/core";
-import { dispatch, TOOLS, SERVER_INFO } from "../src/index.ts";
+import { createServer } from "node:http";
+import { CcrStore, Engine, resolveEngineConfig } from "@token-disrespector/core";
+import { startProxy, StatsWriter } from "@token-disrespector/proxy";
+import { dispatch, TOOLS, SERVER_INFO, listTools, TDS_LOAD_TOOLS } from "../src/index.ts";
 
 const MCP_SRC = fileURLToPath(new URL("../src/index.ts", import.meta.url));
 
@@ -318,6 +320,81 @@ test("dispatch: tool specs match the wire contract", () => {
   assert.ok(retrieve.description.length > 0);
   assert.ok(stats.description.length > 0);
   assert.equal((retrieve.inputSchema as { type: string }).type, "object");
+});
+
+test("listTools: tds_load_tools only appears when TDS_DEFER_TOOLS is on", () => {
+  assert.deepEqual(listTools({}).map((t) => t.name), ["tds_retrieve", "tds_stats"]);
+  assert.deepEqual(listTools({ TDS_DEFER_TOOLS: "on" }).map((t) => t.name), ["tds_retrieve", "tds_stats", "tds_load_tools"]);
+  assert.deepEqual(listTools({ TDS_DEFER_TOOLS: "1" }).map((t) => t.name), ["tds_retrieve", "tds_stats", "tds_load_tools"]);
+  assert.equal(TDS_LOAD_TOOLS.name, "tds_load_tools");
+  assert.deepEqual((TDS_LOAD_TOOLS.inputSchema as { required?: string[] }).required, ["names"]);
+});
+
+test("tds_load_tools: opt-in round-trip against a live proxy (tools/list + activate-tools + schemas)", async () => {
+  const home = mkdtempSync(join(tmpdir(), "tds-mcp-defer-"));
+  // Tiny mock upstream (the proxy just needs something reachable to forward to).
+  const upstream = createServer((req, res) => {
+    req.resume();
+    req.on("end", () => {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: true }));
+    });
+  });
+  await new Promise<void>((r) => upstream.listen(0, "127.0.0.1", () => r()));
+  const upPort = (upstream.address() as { port: number }).port;
+
+  const cfg = resolveEngineConfig({ ccr: { enabled: true, dir: join(home, "cache") } }, {} as NodeJS.ProcessEnv);
+  const engine = new Engine(cfg, { ccr: new CcrStore({ dir: join(home, "cache") }) });
+  const proxy = await startProxy({
+    port: 0,
+    env: {},
+    upstreamBase: `http://127.0.0.1:${upPort}`,
+    engine,
+    stats: new StatsWriter(join(home, "stats"), home),
+    deferTools: true,
+  });
+
+  const prevUrl = process.env.TDS_PROXY_URL;
+  const prevDefer = process.env.TDS_DEFER_TOOLS;
+  try {
+    // Register a deferred tool by proxying one chat request through the registry.
+    await fetch(`http://127.0.0.1:${proxy.port}/v1/chat/completions`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        model: "m",
+        messages: [{ role: "user", content: "hi" }],
+        tools: [
+          { type: "function", function: { name: "read", description: "Read", parameters: { type: "object" } } },
+          { type: "function", function: { name: "github_create_pr", description: "Create a PR", parameters: { type: "object" } } },
+        ],
+      }),
+    });
+
+    process.env.TDS_DEFER_TOOLS = "on";
+    process.env.TDS_PROXY_URL = `http://127.0.0.1:${proxy.port}`;
+
+    // tools/list exposes the meta-tool when opted in.
+    const list = (await dispatch({ method: "tools/list" })) as { tools: { name: string }[] };
+    assert.ok(list.tools.some((t) => t.name === "tds_load_tools"), "tools/list includes tds_load_tools when opted in");
+
+    // Calling tds_load_tools hits /_tds/activate-tools and returns the schema.
+    const res = (await dispatch({ method: "tools/call", params: { name: "tds_load_tools", arguments: { names: ["github_create_pr"] } } })) as {
+      content: { text: string }[];
+      isError?: boolean;
+    };
+    assert.equal(res.isError, undefined);
+    assert.match(res.content[0].text, /github_create_pr/);
+    assert.match(res.content[0].text, /Activated deferred tools: github_create_pr/);
+  } finally {
+    if (prevUrl === undefined) delete process.env.TDS_PROXY_URL;
+    else process.env.TDS_PROXY_URL = prevUrl;
+    if (prevDefer === undefined) delete process.env.TDS_DEFER_TOOLS;
+    else process.env.TDS_DEFER_TOOLS = prevDefer;
+    await proxy.close();
+    await new Promise<void>((r) => upstream.close(() => r()));
+    rmSync(home, { recursive: true, force: true });
+  }
 });
 
 test("SERVER_INFO.version matches package.json", () => {

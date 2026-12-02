@@ -12,4 +12,14 @@ export {
   type StatsAgg,
   type StatsSummary,
 } from "./stats.ts";
+export {
+  ToolRegistry,
+  DEFAULT_HOT_TOOLS,
+  DEFER_TOOLS_META_NAME,
+  isDeferToolsOn,
+  parseHotTools,
+  type EnvLike,
+  type ToolRegistryOptions,
+  type ToolFilterResult,
+} from "./tool-registry.ts";
 export * from "./adapters/index.ts";

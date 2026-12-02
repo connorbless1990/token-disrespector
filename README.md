@@ -159,6 +159,8 @@ words.
 | `--model NAME` | a **copilot** flag (not tds's): name the model to use |
 | `-p "text"` | a **copilot** flag: answer one prompt and exit, instead of starting a chat |
 | `--file PATH` | for `simulate`: which file holds the request to test |
+| `--defer-tools` | for `proxy`: strip non-core tool schemas and load them on demand (v2.1, opt-in) |
+| `--hot-tools a,b,c` | for `proxy`: which tools stay always present when `--defer-tools` is on |
 
 ### Environment variables used in this manual
 
@@ -178,6 +180,8 @@ words.
 | `TDS_MAX_BLOCK_CHARS` | blocks longer than this (in characters) pass through untouched |
 | `TDS_BUDGET` | `on` or `off` (default). `on` adds aggressive shrinking for old turns |
 | `TDS_TOKEN_BUDGET` | the token count above which budget mode kicks in. Default 120000 |
+| `TDS_DEFER_TOOLS` | `on` (or `1`/`true`) enables the opt-in deferred tool registry (v2.1) |
+| `TDS_HOT_TOOLS` | comma-separated list of tools to keep always present when `TDS_DEFER_TOOLS=on` |
 | `NODE_EXTRA_CA_CERTS` | path to extra trust certificates. For corporate networks. The proxy honors it |
 | `SSL_CERT_FILE` | same as above, the standard Node.js name for it |
 | `COPILOT_API_URL` | **copilot's own** variable. tds sets it for the agent. Points at the proxy |

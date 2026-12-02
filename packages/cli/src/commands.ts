@@ -26,6 +26,10 @@ export interface ProxyFlags {
   maxTokens?: number;
   /** local-compute context ceiling. */
   localMaxTokens?: number;
+  /** opt-in deferred tool registry (v2.1). */
+  deferTools?: boolean;
+  /** comma-separated hot-tool allowlist (v2.1). */
+  hotTools?: string;
 }
 
 const PROFILE_VALUES: readonly string[] = ["auto", "short-ttl-cloud", "persistent-cache", "local-compute"];
@@ -50,8 +54,11 @@ export async function runProxy(flags: ProxyFlags = {}): Promise<void> {
   const running = await startProxy({
     port: flags.port,
     // env flows through process.env: TDS_HOME, TDS_COPILOT_API_URL,
-    // GITHUB_COPILOT_ENTERPRISE_*, NODE_EXTRA_CA_CERTS (fetch honors it).
+    // GITHUB_COPILOT_ENTERPRISE_*, NODE_EXTRA_CA_CERTS (fetch honors it),
+    // TDS_DEFER_TOOLS, TDS_HOT_TOOLS.
     config,
+    deferTools: flags.deferTools,
+    hotTools: flags.hotTools ? flags.hotTools.split(",").map((s) => s.trim()).filter((s) => s.length > 0) : undefined,
   });
 
   const engine = running.engine;
@@ -62,6 +69,7 @@ export async function runProxy(flags: ProxyFlags = {}): Promise<void> {
       `  profile:    ${engine.config.profile}`,
       `  ccr:        ${engine.config.ccr.enabled ? `on (${engine.config.ccr.dir})` : "off (lossy compression disabled)"}`,
       `  local ctx:  ${engine.config.local.maxActiveTokens} tok ceiling`,
+      `  defer-tools: ${running.deferTools ? "on" : "off"}`,
       `  health:     http://127.0.0.1:${running.port}/health`,
       `  stats:      ${running.stats.dir}`,
       "",

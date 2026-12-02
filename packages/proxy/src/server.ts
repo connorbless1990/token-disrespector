@@ -15,11 +15,12 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { PassThrough, Readable } from "node:stream";
 import type { ReadableStream } from "node:stream/web";
-import { Engine, resolveEngineConfig, type EngineConfig, type UsageTelemetry } from "@token-disrespector/core";
+import { Engine, resolveEngineConfig, aliasLegacyEnv, deriveSessionKey, type EngineConfig, type UsageTelemetry } from "@token-disrespector/core";
 import type { TurnMeta } from "@token-disrespector/core";
 import { selectRoute, type DecodeContext, type UsageTeeMeta } from "./adapters/index.ts";
 import { resolveUpstreamBase, type UpstreamEnv } from "./upstream.ts";
 import { StatsWriter, type RequestStats } from "./stats.ts";
+import { ToolRegistry, DEFAULT_HOT_TOOLS, isDeferToolsOn, parseHotTools } from "./tool-registry.ts";
 
 export const PROXY_VERSION = "1.0.1";
 
@@ -45,6 +46,12 @@ export interface ProxyOptions {
   maxBodyBytes?: number;
   /** Optional upstream usage-telemetry sink (fires alongside the closed loop). */
   onUsage?: (usage: UsageTelemetry) => void;
+  /** Enable the opt-in deferred tool registry (v2.1). Default: `TDS_DEFER_TOOLS`. */
+  deferTools?: boolean;
+  /** Hot-tool allowlist override (v2.1). Default: `TDS_HOT_TOOLS` or built-in. */
+  hotTools?: readonly string[];
+  /** Injected tool registry (tests use this to drive activation directly). */
+  toolRegistry?: ToolRegistry;
 }
 
 export interface RunningProxy {
@@ -53,6 +60,8 @@ export interface RunningProxy {
   upstreamBase: string;
   engine: Engine;
   stats: StatsWriter;
+  deferTools: boolean;
+  toolRegistry: ToolRegistry;
   close(): Promise<void>;
 }
 
@@ -70,6 +79,12 @@ export async function startProxy(options: ProxyOptions = {}): Promise<RunningPro
   const stats = options.stats ?? new StatsWriter(undefined, env.TDS_HOME);
   const maxBodyBytes = options.maxBodyBytes ?? 32 * 1024 * 1024;
   const userOnUsage = options.onUsage ?? (() => {});
+  const aliasedEnv = aliasLegacyEnv(env);
+  const hotTools = options.hotTools ?? parseHotTools(aliasedEnv) ?? DEFAULT_HOT_TOOLS;
+  const toolRegistry = options.toolRegistry ?? new ToolRegistry({ deferTools: options.deferTools ?? isDeferToolsOn(aliasedEnv), hotTools });
+  // When a ToolRegistry is injected, its own `deferTools` is authoritative
+  // (so /health and /_tds/activate-tools agree with the registry's behavior).
+  const deferTools = toolRegistry.deferTools;
 
   const server = createServer(async (req, res) => {
     try {
@@ -124,12 +139,41 @@ export async function startProxy(options: ProxyOptions = {}): Promise<RunningPro
           upstreamBase,
           profileConfig: engine.config.profile,
           ccr: { enabled: engine.config.ccr.enabled, dir: engine.config.ccr.dir },
-          deferTools: false,
+          deferTools,
           sessions: engine.sessionsCount,
           rebasesTotal: engine.rebasesTotal,
           models,
         })
       );
+      return;
+    }
+
+    // v2.1 control endpoint — activate deferred tools for a session. Only
+    // exposed when `deferTools` is active; otherwise a hard 404.
+    if (req.method === "POST" && path === "/_tds/activate-tools") {
+      if (!deferTools) {
+        res.writeHead(404, { "content-type": "application/json" });
+        res.end(JSON.stringify({ error: { message: "defer-tools is disabled" } }));
+        return;
+      }
+      if (!isLoopbackAddress(req.socket.remoteAddress)) {
+        res.writeHead(403, { "content-type": "application/json" });
+        res.end(JSON.stringify({ error: { message: "loopback only" } }));
+        return;
+      }
+      try {
+        const raw = await readBody(req, 1024 * 1024);
+        const payload = raw.kind === "buffer" ? (JSON.parse(raw.buf.toString("utf8")) as Record<string, unknown>) : {};
+        const names = Array.isArray(payload.names) ? payload.names.filter((n): n is string => typeof n === "string") : [];
+        const sessionKey = typeof payload.sessionKey === "string" ? payload.sessionKey : undefined;
+        const activated = sessionKey ? toolRegistry.activate(sessionKey, names) : toolRegistry.activateAll(names);
+        const schemas = toolRegistry.lookupSchemas(names);
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ ok: true, activated, schemas }));
+      } catch (e) {
+        res.writeHead(400, { "content-type": "application/json" });
+        res.end(JSON.stringify({ ok: false, error: String(e) }));
+      }
       return;
     }
 
@@ -158,6 +202,16 @@ export async function startProxy(options: ProxyOptions = {}): Promise<RunningPro
         };
         const decoded = route.adapter.decode(parsed, ctx);
         if (decoded) {
+          // v2.1 deferred tool registry: filter tools BEFORE the engine so the
+          // engine sees the (smaller) outbound tool set for schema-valid arg
+          // folding, and before encode so `toolsMutated` triggers a rebuild.
+          const sessionKey = deriveSessionKey(decoded);
+          const toolFilter = toolRegistry.filterTools(decoded, sessionKey, parsed);
+          let toolsMutated = false;
+          if (toolFilter.mutated) {
+            decoded.tools = toolFilter.tools;
+            toolsMutated = true;
+          }
           const out = await engine.process(decoded);
           turnMeta = out.turnMeta;
           // Zero-mutation fast path: forward the EXACT original Buffer (no
@@ -165,10 +219,11 @@ export async function startProxy(options: ProxyOptions = {}): Promise<RunningPro
           // adapter's own `changed` flag when it did mutate. Anthropic requests
           // additionally go through encode when the engine computed a cache
           // breakpoint index (cache_control placement is a mutation even when
-          // no compression/rebase happened).
+          // no compression/rebase happened). Deferred-tool rewrites always
+          // rebuild the wire `tools` array.
           const needsBreakpoints = decoded.protocol === "anthropic-messages" && decoded.cacheBreakpointMessageIndex !== undefined;
-          if (out.mutated || needsBreakpoints) {
-            const encoded = route.adapter.encode(decoded, parsed);
+          if (out.mutated || needsBreakpoints || toolsMutated) {
+            const encoded = route.adapter.encode(decoded, parsed, { toolsMutated });
             forwardBody = encoded.changed ? Buffer.from(JSON.stringify(encoded.body), "utf8") : body;
           } else {
             forwardBody = body;
@@ -358,6 +413,8 @@ export async function startProxy(options: ProxyOptions = {}): Promise<RunningPro
     upstreamBase,
     engine,
     stats,
+    deferTools,
+    toolRegistry,
     close: () =>
       new Promise<void>((resolve, reject) => {
         server.close((e) => (e ? reject(e) : resolve()));
@@ -372,6 +429,11 @@ function upstreamHostOf(upstreamBase: string): string {
   } catch {
     return upstreamBase;
   }
+}
+
+/** True for the loopback socket addresses node:http can report. */
+function isLoopbackAddress(addr: string | undefined): boolean {
+  return addr === "127.0.0.1" || addr === "::1" || addr === "::ffff:127.0.0.1" || addr === "::ffff:7f00:1";
 }
 
 /**

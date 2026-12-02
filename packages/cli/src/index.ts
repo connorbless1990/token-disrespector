@@ -99,6 +99,16 @@ function flagNumber(flags: Record<string, string | number | boolean>, key: strin
   return Number.isFinite(n) && n > 0 ? n : fallback;
 }
 
+/**
+ * Resolve the `--defer-tools` flag value for `runProxy`. Returns `undefined`
+ * when the flag was NOT given, so `startProxy` falls through to the
+ * `TDS_DEFER_TOOLS` env var instead of silently clobbering it with `false`.
+ */
+export function resolveDeferToolsFlag(value: string | number | boolean | undefined): boolean | undefined {
+  if (value === undefined) return undefined;
+  return value === true || value === "true" || value === "on" || value === "1";
+}
+
 // ---------------------------------------------------------------------------
 // copilot command
 // ---------------------------------------------------------------------------
@@ -356,6 +366,8 @@ async function cmdProxy(args: string[]): Promise<number> {
     profile: typeof flags.profile === "string" ? (flags.profile as string) : undefined,
     maxTokens: flagNumber(flags, "max-tokens"),
     localMaxTokens: flagNumber(flags, "local-max-tokens"),
+    deferTools: resolveDeferToolsFlag(flags["defer-tools"]),
+    hotTools: typeof flags["hot-tools"] === "string" ? (flags["hot-tools"] as string) : undefined,
   });
   return 0;
 }
@@ -414,6 +426,7 @@ Usage:
   tds proxy [--port N] [--ccr on|off] [--budget N]
               [--profile auto|short-ttl-cloud|persistent-cache|local-compute]
               [--max-tokens N] [--local-max-tokens N]
+              [--defer-tools] [--hot-tools a,b,c]
   tds stats [--days 7] [--model M] [--profile P]
   tds simulate --file prompt.json  offline engine run (no network)
   tds retrieve <hash> [maxChars]   fetch a compressed original from CCR
@@ -427,6 +440,8 @@ Environment:
   TDS_COPILOT_PATH    where the copilot binary lives (same as --copilot)
   TDS_COPILOT_LANE    native|byok — same as --lane (local models: byok)
   TDS_CCR             on|off (default on) — off disables lossy compression
+  TDS_DEFER_TOOLS     on|1|true — enable the opt-in deferred tool registry (v2.1)
+  TDS_HOT_TOOLS       comma-separated hot-tool allowlist when TDS_DEFER_TOOLS=on
   TDS_MIN_INPUT_WORDS blocks below this many words are never compressed
   GITHUB_COPILOT_ENTERPRISE_URL / _DOMAIN, GITHUB_COPILOT_ACCOUNT
   NODE_EXTRA_CA_CERTS     corporate TLS roots (honored by the proxy's fetch)
