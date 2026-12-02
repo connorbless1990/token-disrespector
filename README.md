@@ -7,7 +7,7 @@
 [![token-disrespector MCP server](https://glama.ai/mcp/servers/connorbless1990/token-disrespector/badges/score.svg)](https://glama.ai/mcp/servers/connorbless1990/token-disrespector)
 [![Node.js >= 20](https://img.shields.io/badge/node-%3E%3D20-brightgreen)](https://nodejs.org)
 [![runtime dependencies: 0](https://img.shields.io/badge/runtime%20dependencies-0-success)](package.json)
-[![tests: 190 passing](https://img.shields.io/badge/tests-190%20passing-brightgreen)](packages)
+[![tests: 284 passing](https://img.shields.io/badge/tests-284%20passing-brightgreen)](packages)
 
 ```bash
 npm i -g token-disrespector   # install (Node >= 20)
@@ -219,7 +219,7 @@ npm install --omit=dev
 
 There are no runtime packages to download. This command only links the four local parts together.
 
-**Optional check** (143 tests, all run locally, about a minute):
+**Optional check** (285 tests, all run locally, about a minute):
 
 ```sh
 npm test
@@ -849,6 +849,61 @@ day of real use.
 
 ---
 
+## 13. The v2 lifecycle engine (Milestone 3)
+
+v2 replaces the v1 budget gate with a **two-phase lifecycle** plus a
+**cache-aware rebase model**, and the proxy now speaks **all three wire
+protocols** (OpenAI, Anthropic, Gemini) from the same engine.
+
+- **Phase A — birth compression.** Each newly arrived block is compressed
+  once, at birth, by the same content-routed compressors as v1. The
+  compressed form is then frozen and re-sent byte-identically every warm
+  turn, so the provider's prefix cache stays hot.
+- **Phase B — eviction + rebase.** Old blocks (stale images, superseded
+  re-reads, bulky tool-call args, aged observations, duplicate reminders)
+  are evicted only when a rebase is actually worth it. The rebase model
+  (Eq. 1 cold-window, Eq. 2 warm) charges the cache-bust penalty embedded
+  in the real invoice — the extra `(w − c)` paid on the *surviving* prefix
+  tokens a warm rebase/drift invalidates — against the expected savings
+  before deciding, so tds never "saves" tokens at a net loss.
+
+The whole thing is proven by a **deterministic, zero-oracle replay
+harness**: a seeded synthetic coding-agent session is fed turn-by-turn
+through the real `Engine` using only `receivedAtMs`, the request payload,
+and prior simulated usage telemetry — no future-turn lookahead anywhere.
+Both the baseline and v2 sides simulate the provider prefix cache with the
+same TTL and pricing priors, count every drift and bust, and the fixture
+exercises **all five eviction classes** (stale screenshots, superseded
+re-reads, folded tool-call args, aged observations, duplicate reminders).
+
+```sh
+npm run eval:v2
+```
+
+Measured on the committed synthetic session (41 turns, deterministic —
+run it and these numbers reproduce exactly):
+
+| regime | input ↓ | net $ reduction | cache-bust of gross | drifts |
+|---|---|---|---|---|
+| short-ttl-cloud · anthropic | 88.0% | **80.5%** | 0.7% | 0 |
+| short-ttl-cloud · gemini | 88.0% | **79.4%** | 0.8% | 0 |
+| short-ttl-cloud · openai | 88.0% | **81.2%** | 0.6% | 0 |
+| persistent-cache · deepseek | 88.5% | **66.6%** | — | 0 |
+| local-compute · qwen | 94.1% | **90.4%** | — | 0 |
+
+These clear the committed acceptance bars with headroom: short-ttl-cloud
+net ≥ 40% with bust < 5% of gross and 0 warm drifts (and real cold-window
+rebases on the human think-time pauses); persistent-cache 0 idle
+false-positive busts, net ≥ 12%, input ≥ 25%; local-compute post-rebase
+context ≤ 28,000 tokens, prefill ≥ 30%, 0 KV drift.
+
+The same harness can replay a real DSH session with `npm run eval:v2 --
+--trace <path-to-session.v4.jsonl.zstd>` — it decodes the multi-frame
+zstd event stream with zero external tools, then measures the same
+baseline-vs-v2 bill on real bytes.
+
+---
+
 ## The four parts
 
 | Part | What it is |
@@ -858,8 +913,11 @@ day of real use.
 | `packages/mcp` | the retrieval tool as a small MCP server that copilot loads. No dependencies. |
 | `packages/cli` | the `tds` command with all the subcommands in §6. No dependencies. |
 
-`npm test` (143 tests) · `npm run check` (type check) · `npm run bench`
-(corpus numbers) · `npm run e2e` (a fake copilot that proves the
-KV-cache promise) · `npm run eval` (the seven measurement evals:
-real-shape ratio, answer A/B, KV stability, fuzz, overhead, drift —
-all offline; the live one runs with `--live`).
+`npm test` (285 tests) · `npm run check` (type check) · `npm run bench`
+(corpus numbers) · `npm run e2e` (a fake client that proves the
+KV-cache promise across all three protocols + SSE streaming + /health)
+· `npm run eval` (the seven measurement evals: real-shape ratio, answer
+A/B, KV stability, fuzz, overhead, drift — all offline; the live one runs
+with `--live`) · `npm run eval:v2` (the deterministic zero-oracle
+lifecycle replay in §13) · `npm run smoke:dist` (the published `dist/`
+artifacts on Node ≥ 20).
