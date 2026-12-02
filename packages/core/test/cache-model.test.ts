@@ -248,14 +248,16 @@ test("modelChanged resets rebase (gated by min reclaim)", () => {
 // Warm-rebase cooldown (live Gemini 4 Neon back-to-back bust guard)
 // ---------------------------------------------------------------------------
 
-test("eq2-warm: suppressed within the warm-rebase cooldown and allowed once it expires", () => {
+test("eq2-warm: implicit-cache provider suppressed within 6-turn cooldown and allowed once it expires", () => {
   const cm = new CacheModel();
+  // openai (w = 1.0) → implicit cache → 6-turn cooldown.
   const warm = {
+    provider: "openai",
     idleSec: 10,
     reclaimableTokens: 30_000,
     activeTokensBefore: 50_000,
     activeTokensAfter: 20_000,
-  };
+  } as const;
   // Within cooldown (turns 0..5 since the last warm rebase) → suppressed.
   assert.equal(cm.decideRebase(plan({ ...warm, turnsSinceLastWarmRebase: 0 })).shouldRebase, false);
   assert.equal(cm.decideRebase(plan({ ...warm, turnsSinceLastWarmRebase: 1 })).shouldRebase, false);
@@ -267,6 +269,27 @@ test("eq2-warm: suppressed within the warm-rebase cooldown and allowed once it e
   assert.equal(cm.decideRebase(plan({ ...warm, turnsSinceLastWarmRebase: 10 })).reason, "eq2-warm");
   // Default (field omitted ⇒ Infinity) keeps the pre-existing behavior.
   assert.equal(cm.decideRebase(plan({ ...warm })).reason, "eq2-warm");
+});
+
+test("eq2-warm: write-surcharge provider suppressed within 12-turn cooldown and allowed once it expires", () => {
+  const cm = new CacheModel();
+  // anthropic (w = 1.25) → cache-write surcharge → 12-turn cooldown.
+  const warm = {
+    provider: "anthropic",
+    idleSec: 10,
+    reclaimableTokens: 30_000,
+    activeTokensBefore: 50_000,
+    activeTokensAfter: 20_000,
+  } as const;
+  // Within cooldown (turns 0..11 since the last warm rebase) → suppressed.
+  assert.equal(cm.decideRebase(plan({ ...warm, turnsSinceLastWarmRebase: 0 })).shouldRebase, false);
+  assert.equal(cm.decideRebase(plan({ ...warm, turnsSinceLastWarmRebase: 5 })).shouldRebase, false);
+  assert.equal(cm.decideRebase(plan({ ...warm, turnsSinceLastWarmRebase: 11 })).shouldRebase, false);
+  // At the cooldown boundary and beyond → allowed again.
+  const at = cm.decideRebase(plan({ ...warm, turnsSinceLastWarmRebase: 12 }));
+  assert.equal(at.shouldRebase, true);
+  assert.equal(at.reason, "eq2-warm");
+  assert.equal(cm.decideRebase(plan({ ...warm, turnsSinceLastWarmRebase: 20 })).reason, "eq2-warm");
 });
 
 test("eq2-warm cooldown also gates the persistent-cache Eq.2 path", () => {

@@ -90,6 +90,14 @@ const PERSISTENT_R = 35;
  */
 export const WARM_REBASE_COOLDOWN_TURNS = 6;
 
+/**
+ * Cooldown (turns) for providers that bill an explicit cache-write surcharge
+ * (w > 1.0, e.g. Anthropic's 1.25x). A longer cooldown halves repeated
+ * write-fee hits over long uninterrupted runs while still capping peak
+ * context well under 200k.
+ */
+export const WARM_REBASE_COOLDOWN_TURNS_WRITE_SURCHARGE = 12;
+
 /** (c, w) priors by provider family (implicit prefix caches: w = 1.0). */
 function priors(provider: ProviderKind, model: string): { c: number; w: number } {
   switch (provider) {
@@ -235,6 +243,7 @@ export class CacheModel {
     const c = state.effectiveCacheRatio;
     const w = state.cacheWriteRatio;
     const r = profile === "persistent-cache" ? PERSISTENT_R : SHORT_TTL_R;
+    const warmCooldown = w > 1.0 ? WARM_REBASE_COOLDOWN_TURNS_WRITE_SURCHARGE : WARM_REBASE_COOLDOWN_TURNS;
 
     if (plan.modelChanged) {
       reason = "model-change";
@@ -257,7 +266,7 @@ export class CacheModel {
       if (coldWindow) {
         reason = "cold-window";
         shouldRebase = b >= min;
-      } else if (eq2Gate(c, b, r, EQ2_SAFETY, w, sAfter) && (plan.turnsSinceLastWarmRebase ?? Infinity) >= WARM_REBASE_COOLDOWN_TURNS) {
+      } else if (eq2Gate(c, b, r, EQ2_SAFETY, w, sAfter) && (plan.turnsSinceLastWarmRebase ?? Infinity) >= warmCooldown) {
         reason = "eq2-warm";
         shouldRebase = b >= min;
       }
