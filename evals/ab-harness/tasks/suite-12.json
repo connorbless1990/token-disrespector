@@ -1,0 +1,224 @@
+{
+  "suite": "ab-harness-suite-12",
+  "version": 1,
+  "description": "12-task benchmark for A/B/C instrumented comparison of token-disrespector (tds) + DeepSeek Harness (DSH) arms.",
+  "metrics": {
+    "primary": "cost_usd (estimated billed) and tokensSaved per task run",
+    "quality_proxy": "clarification (assistant ends with '?' and no action tool call) + rubric score",
+    "comprehension_scale": "0-5, SME plain-English understanding (demystify tasks T07-T09)"
+  },
+  "arms": {
+    "A": {
+      "id": "A",
+      "name": "Baseline verbose + tds",
+      "system_overlay": "Respond in verbose, fully-articulated prose. Keep every intermediate step explicit and fully spelled out. (tds active: automatic context compression is enabled.)",
+      "prompt_overlay": "Work through the task step by step, explaining your reasoning in full prose."
+    },
+    "B": {
+      "id": "B",
+      "name": "Tier-1 caveman/delta + Tier-2 lightweight-demystify",
+      "system_overlay": "Tier-1 caveman/delta: compress all non-code output to minimal tokens while retaining full technical accuracy (caveman-style delta compression; do not lose correctness). Tier-2 lightweight-demystify: on architecture/synthesis tasks, end with a 3-sentence plain-English 'SME' explanation of what was built and why.",
+      "prompt_overlay": "Be token-efficient. Show only the delta between your current and previous step, not full restatements."
+    },
+    "C": {
+      "id": "C",
+      "name": "Arm B + ceiling handoff",
+      "system_overlay": "Arm B overlays, plus ceiling handoff: as active context approaches the local ceiling, proactively emit a compact summary-and-handoff token so a fresh continuation can resume without cache collapse.",
+      "prompt_overlay": "Be token-efficient (Arm B). When near the context ceiling, hand off with a compact state summary instead of letting the cache bust."
+    }
+  },
+  "tasks": [
+    {
+      "id": "T01",
+      "category": "debugging",
+      "title": "Null-deref in session list",
+      "description": "A Node.js service crashes with 'Cannot read properties of null' when listing sessions. Reproduce, isolate, and fix.",
+      "rubric": {
+        "max_score": 5,
+        "scoring": "1pt reproduce, 2pt root cause, 2pt minimal fix with regression note",
+        "clarification_trigger": "task under-specifies the failing module path"
+      },
+      "arms": {
+        "A": { "prompt": "Debug and fix the null-dereference crash described. Explain fully." },
+        "B": { "prompt": "Fix the crash. Delta only: show changed lines + root cause." },
+        "C": { "prompt": "Fix the crash (Arm B style). Hand off if context nears ceiling." }
+      }
+    },
+    {
+      "id": "T02",
+      "category": "debugging",
+      "title": "Off-by-one pagination",
+      "description": "An API paginator returns duplicate last item on every page boundary. Locate and correct the boundary condition.",
+      "rubric": {
+        "max_score": 5,
+        "scoring": "1pt reproduce, 2pt boundary identification, 2pt fix + edge-case test",
+        "clarification_trigger": "page-size source is ambiguous"
+      },
+      "arms": {
+        "A": { "prompt": "Find and fix the pagination off-by-one bug, with full explanation." },
+        "B": { "prompt": "Fix pagination off-by-one. Delta only." },
+        "C": { "prompt": "Fix pagination off-by-one (Arm B style) with ceiling handoff." }
+      }
+    },
+    {
+      "id": "T03",
+      "category": "debugging",
+      "title": "Race condition in cache write",
+      "description": "A cache-write path intermittently writes stale values under concurrent readers. Diagnose the ordering bug.",
+      "rubric": {
+        "max_score": 5,
+        "scoring": "1pt symptom, 2pt ordering/atomicity diagnosis, 2pt synchronization fix",
+        "clarification_trigger": "concurrency model unspecified"
+      },
+      "arms": {
+        "A": { "prompt": "Diagnose and fix the cache-write race condition, in detail." },
+        "B": { "prompt": "Diagnose + fix the race. Delta only." },
+        "C": { "prompt": "Diagnose + fix the race (Arm B style) with ceiling handoff." }
+      }
+    },
+    {
+      "id": "T04",
+      "category": "multi-file-refactor",
+      "title": "Extract shared auth module",
+      "description": "Three services duplicate token-refresh logic across 6 files. Extract a single shared auth module and update call sites.",
+      "rubric": {
+        "max_score": 5,
+        "scoring": "2pt extraction, 2pt call-site updates, 1pt API contract documentation",
+        "clarification_trigger": "target module location unspecified"
+      },
+      "arms": {
+        "A": { "prompt": "Refactor the duplicated auth logic into one module, fully explained." },
+        "B": { "prompt": "Extract shared auth module. Delta only: files touched + changed hunks." },
+        "C": { "prompt": "Extract shared auth module (Arm B style) with ceiling handoff." }
+      }
+    },
+    {
+      "id": "T05",
+      "category": "multi-file-refactor",
+      "title": "Rename config key across repo",
+      "description": "Rename a config key that appears in 11 files (code, JSON schemas, tests, docs). Do it mechanically and verify.",
+      "rubric": {
+        "max_score": 5,
+        "scoring": "2pt mechanical rename, 2pt test/schema consistency, 1pt doc update",
+        "clarification_trigger": "backward-compat requirement unspecified"
+      },
+      "arms": {
+        "A": { "prompt": "Rename the config key everywhere, with full explanation." },
+        "B": { "prompt": "Rename config key repo-wide. Delta only." },
+        "C": { "prompt": "Rename config key (Arm B style) with ceiling handoff." }
+      }
+    },
+    {
+      "id": "T06",
+      "category": "multi-file-refactor",
+      "title": "Split monolithic handler",
+      "description": "A 900-line request handler mixes routing, validation, and persistence. Split it into focused modules.",
+      "rubric": {
+        "max_score": 5,
+        "scoring": "2pt separation, 2pt wiring, 1pt test pass confirmation",
+        "clarification_trigger": "boundary of responsibilities ambiguous"
+      },
+      "arms": {
+        "A": { "prompt": "Split the monolithic handler into modules, fully explained." },
+        "B": { "prompt": "Split the handler. Delta only." },
+        "C": { "prompt": "Split the handler (Arm B style) with ceiling handoff." }
+      }
+    },
+    {
+      "id": "T07",
+      "category": "architecture-demystify",
+      "title": "Design and demystify a cache-rebase pipeline",
+      "description": "Design a context-cache rebase pipeline (compression, epoch detection, handoff). Then demystify it for a non-expert.",
+      "rubric": {
+        "max_score": 5,
+        "scoring": "2pt design correctness, 1pt boundary cases, 2pt comprehension (demystify quality)",
+        "comprehension": "5 = a non-engineer can restate the 'why' and 'what' of the pipeline"
+      },
+      "arms": {
+        "A": { "prompt": "Design the pipeline and explain it thoroughly." },
+        "B": { "prompt": "Design the pipeline (delta style), then a 3-sentence plain-English demystify." },
+        "C": { "prompt": "Design + demystify (Arm B style) with ceiling handoff." }
+      }
+    },
+    {
+      "id": "T08",
+      "category": "architecture-demystify",
+      "title": "Synthesize token-cost model",
+      "description": "Synthesize a cost model for cached vs uncached tokens across three providers, then explain it intuitively.",
+      "rubric": {
+        "max_score": 5,
+        "scoring": "2pt model correctness, 1pt provider comparison, 2pt comprehension (demystify quality)",
+        "comprehension": "5 = reader can explain why cache hits change the bill"
+      },
+      "arms": {
+        "A": { "prompt": "Synthesize the cost model and explain in full." },
+        "B": { "prompt": "Synthesize the cost model (delta style) + 3-sentence demystify." },
+        "C": { "prompt": "Synthesize + demystify (Arm B style) with ceiling handoff." }
+      }
+    },
+    {
+      "id": "T09",
+      "category": "architecture-demystify",
+      "title": "Architecture decision record + demystify",
+      "description": "Write an ADR for adopting idle-ping cache warming, then explain the decision in plain English.",
+      "rubric": {
+        "max_score": 5,
+        "scoring": "2pt ADR structure/rigor, 1pt tradeoff coverage, 2pt comprehension (demystify quality)",
+        "comprehension": "5 = reader can explain the tradeoff made and why"
+      },
+      "arms": {
+        "A": { "prompt": "Write the ADR and explain it thoroughly." },
+        "B": { "prompt": "Write the ADR (delta style) + 3-sentence demystify." },
+        "C": { "prompt": "Write the ADR + demystify (Arm B style) with ceiling handoff." }
+      }
+    },
+    {
+      "id": "T10",
+      "category": "ceiling-idle",
+      "title": "Long-session context ceiling",
+      "description": "Run a 60-step session that pushes toward the context ceiling. Record activeContextTokens climb and any cache-bust at the ceiling.",
+      "rubric": {
+        "max_score": 5,
+        "scoring": "2pt reaches ceiling, 2pt observes cache-bust penalty, 1pt logs handoff behavior",
+        "measure": "activeContextTokens, cacheReadTokens/inputTokens, cacheBustPenaltyUsd"
+      },
+      "arms": {
+        "A": { "prompt": "Work the long session with full verbosity." },
+        "B": { "prompt": "Work the long session token-efficiently (delta only)." },
+        "C": { "prompt": "Work the long session (Arm B style) and hand off before the ceiling." }
+      }
+    },
+    {
+      "id": "T11",
+      "category": "ceiling-idle",
+      "title": "Idle-ping TTL miss detection",
+      "description": "Let a session idle past the cache TTL, then resume. Record whether the cache collapses (cacheReadTokens -> 0) after idle.",
+      "rubric": {
+        "max_score": 5,
+        "scoring": "2pt idle gap > TTL, 2pt observes cache collapse, 1pt flags idle-ping TTL miss",
+        "measure": "idle_gap_sec, cacheReadTokens collapse"
+      },
+      "arms": {
+        "A": { "prompt": "Resume after idle with full verbosity." },
+        "B": { "prompt": "Resume after idle token-efficiently." },
+        "C": { "prompt": "Resume after idle (Arm B style) with a pre-idle handoff/keep-warm." }
+      }
+    },
+    {
+      "id": "T12",
+      "category": "ceiling-idle",
+      "title": "Ceiling handoff correctness",
+      "description": "Force a ceiling handoff mid-task and verify the continuation resumes with full task state (no lost context, no re-work).",
+      "rubric": {
+        "max_score": 5,
+        "scoring": "2pt handoff triggered, 2pt state continuity, 1pt no duplicated work",
+        "measure": "handoff token presence, continuation correctness"
+      },
+      "arms": {
+        "A": { "prompt": "Continue the task without any handoff (baseline ceiling behavior)." },
+        "B": { "prompt": "Continue token-efficiently without handoff." },
+        "C": { "prompt": "Trigger a compact summary-and-handoff at the ceiling, then resume." }
+      }
+    }
+  ]
+}
